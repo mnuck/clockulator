@@ -107,6 +107,7 @@ These were each found on the hardware; the code carries the details.
 - Work on a branch and fast-forward `main`. Do not push without being asked.
 - Commit messages explain *why*, including what was tried and failed on the
   hardware, since that is the history most worth keeping.
-- End commit messages with:
+- End commit messages with co-author line that indicates your lineage. For
+  example if you are Claude, use something similar to:
 
       Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>

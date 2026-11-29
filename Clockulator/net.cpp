@@ -1,5 +1,6 @@
 #include "net.h"
 
+#include <Preferences.h>
 #include <WiFi.h>
 #include <esp_mac.h>
 #include <esp_random.h>
@@ -186,7 +187,8 @@ void netPoll(const char *posixTz) {
 // them up to join the network, and hit NTP from behind one NAT address, in the
 // same second every day for ever. Instead each device syncs once a day at its
 // own UTC time of day, derived from its MAC and anchored to the wall clock, so
-// a mass reboot cannot correlate them. Boot syncs and retries are spread too.
+// a mass reboot cannot correlate them. Boot syncs and retries are spread too,
+// except on a device that has never synced (see hasSynced).
 static const uint32_t DAY_S              = 86400;
 static const uint32_t MIN_SYNC_GAP_S     = 3600;      // skip a slot this close after a sync
 static const uint32_t BOOT_DELAY_MAX_S   = 120;       // spreads a mass reboot's first syncs
@@ -203,6 +205,33 @@ static uint32_t retryMs = RETRY_MIN_MS;
 
 static uint32_t dailySlotS = 0;   // this device's sync time, UTC seconds past midnight
 static uint32_t rngState = 1;     // retry jitter
+
+// Whether this device has ever completed a sync, kept in NVS so it survives both
+// reboots and reflashing. Devices are handed out one at a time, so until the
+// first sync there is no fleet to collide with and nothing to gain by making a
+// new user wait out the boot delay. Set on a sync rather than on joining the
+// network, since only a sync proves the whole path.
+static const char *PREFS_NS  = "net";
+static const char *SYNCED_KEY = "synced";
+static bool hasSynced = false;
+
+static void loadHasSynced() {
+  Preferences prefs;
+  if (!prefs.begin(PREFS_NS, true)) return;   // absent until the first sync
+  hasSynced = prefs.getBool(SYNCED_KEY, false);
+  prefs.end();
+}
+
+// Written once per device, not once per sync.
+static void recordSynced() {
+  if (hasSynced) return;
+  Preferences prefs;
+  bool ok = prefs.begin(PREFS_NS, false) && prefs.putBool(SYNCED_KEY, true) == 1;
+  prefs.end();
+  hasSynced = ok;
+  if (ok) Serial.println("wifi: first successful sync recorded, boot delay applies from the next boot");
+  else    Serial.println("wifi: WARNING could not record first sync, next boot will not delay");
+}
 
 // FNV-1a, then MurmurHash3's finaliser. The finaliser matters: MACs from one
 // production batch are sequential, and without a strong final mix they cluster.
@@ -321,9 +350,15 @@ void netBegin(const char *posixTz) {
 
   dailySlotS = fmix32(h ^ 0x9e3779b9u) % DAY_S;
   uint32_t bootDelayS = fmix32(h ^ 0x7f4a7c15u) % BOOT_DELAY_MAX_S;
-  Serial.printf("wifi: device slot %02lu:%02lu:%02lu UTC daily, first sync in %lu s\n",
+  Serial.printf("wifi: device slot %02lu:%02lu:%02lu UTC daily, boot delay %lu s\n",
                 (unsigned long)(dailySlotS / 3600), (unsigned long)(dailySlotS / 60 % 60),
                 (unsigned long)(dailySlotS % 60), (unsigned long)bootDelayS);
+
+  loadHasSynced();
+  if (!hasSynced) {
+    Serial.println("wifi: never synced, skipping the boot delay");
+    bootDelayS = 0;
+  }
   goIdle(bootDelayS * 1000UL);
 }
 
@@ -356,6 +391,7 @@ void netPoll(const char *posixTz) {
     case PHASE_SYNCING:
       if (syncedFlag) {
         radioOff();
+        recordSynced();
         retryMs = RETRY_MIN_MS;
         scheduleDailySync();
       } else if (now - phaseStartMs > SYNC_TIMEOUT_MS) {

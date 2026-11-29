@@ -67,8 +67,10 @@ own UTC time, derived from a hash of its MAC address and anchored to the wall
 clock, so a thousand devices spread their syncs evenly across the day and a
 building-wide power cut cannot line them up. After power-up a device waits a
 per-device delay of up to two minutes before its first sync, so a mass reboot
-reaches the access point and NTP gradually. Failed syncs retry with jittered
-exponential backoff.
+reaches the access point and NTP gradually. A device that has never synced skips
+that delay: devices are handed out one at a time, and the new owner should not
+have to wait. Its first successful sync is recorded in flash, and the delay
+applies from the next boot. Failed syncs retry with jittered exponential backoff.
 
 Why the company build leaves WiFiManager out entirely: its setup portal is an
 open access point that accepts firmware uploads and erases WiFi settings with no

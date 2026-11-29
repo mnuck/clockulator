@@ -85,6 +85,10 @@ These were each found on the hardware; the code carries the details.
   deployed device, and invalidates any record of devices by slot. The MAC is
   hashed rather than used raw because sequential MACs from one batch would
   otherwise cluster in a single window.
+- **The boot delay applies only after a device's first successful sync**, recorded
+  in NVS (namespace `net`, key `synced`). Reflashing does not clear it, so testing
+  first-use behaviour again needs the NVS partition (0x9000, 0x5000) erased, which
+  also resets the saved timezone.
 - **The company build must not include WiFiManager.** Its portal accepts
   firmware uploads and erases settings without authentication. Verify with
   `strings` on the built `.bin`: `/wifisave` and `WiFiManager` must not appear.

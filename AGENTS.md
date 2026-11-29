@@ -27,9 +27,12 @@ directory without renaming the sketch.
 - The build **requires** exactly one of `CLOCKULATOR_MODE_HOME` or
   `CLOCKULATOR_MODE_COMPANY`, and `net.cpp` has an `#error` without one. A plain
   Arduino IDE build fails on purpose.
-- `flash.sh` passes the mode through the `build.defines` property. Never
-  override `build.extra_flags` instead: the ESP32 platform uses it for `-DESP32`
-  and the core debug level, and overriding it breaks the build in quiet ways.
+- `flash.sh` passes the mode through the `compiler.cpp.extra_flags` property.
+  Never override `build.defines` or `build.extra_flags` instead. The PSRAM board
+  option puts `-DBOARD_HAS_PSRAM` in `build.defines`, and the ESP32 platform uses
+  `build.extra_flags` for `-DESP32` and the core debug level. Overriding either
+  breaks the build in quiet ways: losing `BOARD_HAS_PSRAM` is hidden while
+  arduino-cli reuses a cached core that was built with it.
 - The company build needs `Clockulator/wifi_config.h`, copied from
   `wifi_config.h.example`.
 - `PartitionScheme=huge_app` is load-bearing. The firmware is about 1.1 MB, and

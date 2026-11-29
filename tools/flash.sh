@@ -52,7 +52,10 @@ if [[ -z "$port" ]]; then
 fi
 
 echo "mode: $mode   port: $port"
-# build.defines is empty by default and feeds both the C and C++ recipes. The
-# more obvious build.extra_flags must not be overridden: the ESP32 platform uses
-# it for -DESP32 and the core debug level.
-"$cli" compile --build-property "build.defines=$define" --upload -p "$port" "$sketch"
+# compiler.cpp.extra_flags is the platform's hook for user flags and is empty by
+# default; the mode macros are only used in C++. Two other properties must not be
+# overridden: build.defines, where the PSRAM=opi board option puts
+# -DBOARD_HAS_PSRAM (without it a fresh core is built with no PSRAM support), and
+# build.extra_flags, which the ESP32 platform uses for -DESP32 and the core debug
+# level.
+"$cli" compile --build-property "compiler.cpp.extra_flags=$define" --upload -p "$port" "$sketch"

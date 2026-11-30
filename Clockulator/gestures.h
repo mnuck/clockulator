@@ -1,9 +1,10 @@
 #ifndef CLOCKULATOR_GESTURES_H
 #define CLOCKULATOR_GESTURES_H
 
-#include <Arduino.h>
+#include <stdint.h>
+#include "gesture_engine.h"
 
-// Tilt and tap sensing on the QMI8658.
+// Hardware wrapper around GestureEngine on the Waveshare board's QMI8658.
 //
 // Tilt is measured against gravity, so it is an absolute reading -- no
 // integration, no drift, and "level" always means level.
@@ -12,13 +13,6 @@
 // never in absolute g. The chip does not reliably honour the accelerometer
 // range it is configured with (asking for 8G has been observed reading half
 // scale), so absolute thresholds cannot be trusted. Ratios are immune to it.
-
-enum TapKind {
-  TAP_NONE = 0,
-  TAP_DESK,    // flat on the desk: reset to real time
-  TAP_LEFT,    // left edge struck: previous timezone
-  TAP_RIGHT,   // right edge struck: next timezone
-};
 
 bool  gesturesBegin();   // false if the IMU never answered
 void  gesturesPoll();    // call from loop() as often as possible; never blocks

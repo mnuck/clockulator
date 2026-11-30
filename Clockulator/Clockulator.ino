@@ -76,6 +76,7 @@ void setup() {
   displayBegin();
   displayClocks(-1, -1, -1, -1, "", 0);
 
+  dial.setLogger([](const char *line) { Serial.println(line); });
   if (!gesturesBegin()) {
     // No IMU means no gestures, but it is still a clock. Do not hang.
     Serial.println("gestures: QMI8658 not found - clock only, no gestures");

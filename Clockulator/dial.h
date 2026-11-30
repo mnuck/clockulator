@@ -2,7 +2,7 @@
 #define CLOCKULATOR_DIAL_H
 
 #include <stdint.h>
-#include "gestures.h"
+#include "gesture_engine.h"
 
 // Translates discrete taps and continuous tilt angles into the clock's time
 // offset and timezone step requests.
@@ -26,13 +26,18 @@ struct DialStepResult {
 
 class DialController {
 public:
+  void setLogger(ClockLogFn fn) { logFn_ = fn; }
+
   DialStepResult update(uint32_t nowMs, TapKind tap, float tiltDeg, bool tiltVoided);
   int32_t offsetSeconds() const { return offsetSec_; }
   DialGear activeGear() const { return activeGear_; }
 
 private:
+  void logf(const char *fmt, ...) const __attribute__((format(printf, 2, 3)));
   void resetStepper();
   void undoTiltForEdgeTap(uint32_t nowMs);
+
+  ClockLogFn logFn_ = nullptr;
 
   int32_t offsetSec_ = 0;             // always a whole number of minutes
   DialGear activeGear_ = GEAR_NONE;

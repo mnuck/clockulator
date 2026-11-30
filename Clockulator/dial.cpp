@@ -1,7 +1,8 @@
 #include "dial.h"
 
-#include <Arduino.h>
 #include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
 
 static const float TILT_GEAR_SPLIT_DEG = 45.0f;   // below: minutes (~30), above: hours (~60)
 static const float TILT_GEAR_HYST_DEG  = 3.0f;    // so a tilt held near the split does not flicker
@@ -16,6 +17,16 @@ static const uint32_t IDLE_RESET_MS       = 10000;
 static const int32_t STEP_MINUTE = 60;
 static const int32_t STEP_HOUR   = 3600;
 
+void DialController::logf(const char *fmt, ...) const {
+  if (!logFn_) return;
+  char buf[128];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  logFn_(buf);
+}
+
 void DialController::resetStepper() {
   activeGear_ = GEAR_NONE;
   activeSign_ = 0;
@@ -26,8 +37,8 @@ void DialController::resetStepper() {
 void DialController::undoTiltForEdgeTap(uint32_t nowMs) {
   if (!haveGestureMs_ || nowMs - lastGestureMs_ > GESTURE_END_MS) return;
   if (offsetSec_ != gestureStartOffset_) {
-    Serial.printf("tilt: undid %ld min on edge tap\n",
-                  (long)(offsetSec_ - gestureStartOffset_) / 60);
+    logf("tilt: undid %ld min on edge tap",
+         (long)(offsetSec_ - gestureStartOffset_) / 60);
   }
   offsetSec_ = gestureStartOffset_;
 }
@@ -41,7 +52,7 @@ DialStepResult DialController::update(uint32_t nowMs, TapKind tap, float tilt, b
       gestureStartOffset_ = 0;
       resetStepper();
       lastTouchMs_ = nowMs;
-      Serial.println("tap: desk - back to real time");
+      logf("tap: desk - back to real time");
       break;
     case TAP_LEFT:
       undoTiltForEdgeTap(nowMs);
@@ -108,9 +119,9 @@ DialStepResult DialController::update(uint32_t nowMs, TapKind tap, float tilt, b
     passThroughMin_ = (prevGear == GEAR_NONE && gear == GEAR_MINUTES);
 
     if (gear != GEAR_NONE) {
-      Serial.printf("tilt: %s %s (%.0f deg)\n",
-                    gear == GEAR_HOURS ? "HOURS" : "minutes",
-                    sign > 0 ? "forward" : "back", tilt);
+      logf("tilt: %s %s (%.0f deg)",
+           gear == GEAR_HOURS ? "HOURS" : "minutes",
+           sign > 0 ? "forward" : "back", tilt);
     }
   }
 

@@ -45,6 +45,7 @@ static const uint32_t TAP_FOLLOW_MS = 60;   // track the impact to find its true
 // So the dominant axis names the gesture and the sign of X names the side.
 
 static const uint32_t NEUTRAL_SETTLE_MS = 600;
+static const uint32_t ACCEL_STARTUP_MS = 250;   // sensor output settling after enable
 
 // az/|a| needed to take the current orientation as level. Resting reads about
 // 0.95. The wait for an upright device and the capture itself share this: when
@@ -153,6 +154,10 @@ bool gesturesBegin() {
                           SensorQMI8658::LPF_MODE_0, true, false);
   QMI.enableAccelerometer();
 
+  // The output swings wildly for about 100 ms after enabling: measured up to
+  // 7.8 times gravity with the board at rest, and steady to 0.3% by 150 ms.
+  // Averaged in, it skews level and |g|, and captureNeutral() rejects it.
+  delay(ACCEL_STARTUP_MS);
   captureNeutral();
   return true;
 }

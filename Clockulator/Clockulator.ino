@@ -25,7 +25,8 @@
  * Hardware:
  *    ESP32-S3, 240x240 ST7789 panel, QMI8658 6-axis IMU.
  *    The rotary encoder and button are replaced by tilt and tap gestures on
- *    the accelerometer. See gestures.cpp for the measured thresholds.
+ *    the accelerometer. See gestures.cpp for the measured thresholds and
+ *    dial.cpp for the gear stepper.
  *
  * Build modes:
  *    Home and company builds differ only in networking; see net.h. Build with
@@ -37,6 +38,7 @@
 
 #include <Preferences.h>
 
+#include "dial.h"
 #include "display.h"
 #include "gestures.h"
 #include "net.h"
@@ -48,6 +50,10 @@
 
 static Preferences prefs;
 static int zoneIndex = 0;
+static DialController dial;
+
+// Anything past 2020 means SNTP has landed at least once.
+static const time_t CLOCK_VALID_AFTER = 1600000000;
 
 static void applyZone(int idx, bool persist) {
   if (idx < 0) idx = ZONE_COUNT - 1;
@@ -60,51 +66,6 @@ static void applyZone(int idx, bool persist) {
   if (persist) prefs.putInt("zone", zoneIndex);
   Serial.printf("zone: %s (%s)\n", ZONES[zoneIndex].name, ZONES[zoneIndex].posix);
   displayForceRedraw();
-}
-
-// Tilt picks a gear, the way a kitchen timer has an H button and an M button:
-// a shallow tilt adjusts minutes, a deep tilt adjusts hours, and the sign says
-// which way. Holding starts stepping at once and accelerates the longer it is
-// held, like a scroll wheel.
-static const float TILT_GEAR_SPLIT_DEG = 45.0f;  // below: minutes (~30), above: hours (~60)
-static const float TILT_GEAR_HYST_DEG  = 3.0f;   // so a tilt held near the split does not flicker
-static const float REPEAT_MIN_HZ   = 2.0f;       // steps/sec on entering a gear
-static const float REPEAT_MAX_HZ   = 10.0f;      // steps/sec once fully ramped
-static const float REPEAT_ACCEL_S  = 2.5f;       // seconds of holding to reach full speed
-static const uint32_t GEAR_PASSTHROUGH_MS = 300; // undo the single minute step if climbing straight into hours
-
-static const int32_t STEP_MINUTE = 60;
-static const int32_t STEP_HOUR   = 3600;
-
-static const uint32_t IDLE_RESET_MS = 10000;  // original's auto_reset_delay
-
-// Anything past 2020 means SNTP has landed at least once.
-static const time_t CLOCK_VALID_AFTER = 1600000000;
-
-static int32_t dialOffset = 0;    // seconds; always a whole number of minutes
-static uint32_t lastRateMs = 0;
-
-// Gear state for the tilt stepper.
-static int activeGear = 0;        // 0 none, 1 minutes, 2 hours
-static int activeSign = 0;
-static uint32_t holdStartMs = 0;
-static float stepPhase = 0.0f;
-static bool passThroughMin = false;
-static uint32_t lastTouchMs = 0;
-
-// Where the dial stood before the current tilt, so an edge tap can undo it:
-// reaching an edge means swinging the device through both gears. A gesture is
-// over once level this long; shorter gaps are the strike shaking the filter.
-static const uint32_t GESTURE_END_MS = 200;
-static int32_t gestureStartOffset = 0;
-static uint32_t lastGestureMs = 0;
-
-static void undoTiltForEdgeTap(uint32_t nowMs) {
-  if (nowMs - lastGestureMs > GESTURE_END_MS) return;
-  if (dialOffset != gestureStartOffset) {
-    Serial.printf("tilt: undid %ld min on edge tap\n", (long)(dialOffset - gestureStartOffset) / 60);
-  }
-  dialOffset = gestureStartOffset;
 }
 
 void setup() {
@@ -132,103 +93,9 @@ void loop() {
   gesturesPoll();
   netPoll(ZONES[zoneIndex].posix);
 
-  uint32_t nowMs = millis();
-
-  switch (takeTap()) {
-    case TAP_DESK:
-      dialOffset = 0;            // flat tap: back to real time
-      gestureStartOffset = 0;
-      activeGear = 0;
-      activeSign = 0;
-      stepPhase = 0.0f;
-      passThroughMin = false;
-      lastTouchMs = nowMs;
-      Serial.println("tap: desk - back to real time");
-      break;
-    case TAP_LEFT:
-      undoTiltForEdgeTap(nowMs);
-      applyZone(zoneIndex - 1, true);   // edge strikes change zone and
-      lastTouchMs = nowMs;              // deliberately leave the offset alone,
-      break;                            // so a moment can be compared across zones
-    case TAP_RIGHT:
-      undoTiltForEdgeTap(nowMs);
-      applyZone(zoneIndex + 1, true);
-      lastTouchMs = nowMs;
-      break;
-    default:
-      break;
-  }
-
-  // Tilt selects a gear and steps it. tiltDeg() already applies the deadband and
-  // zeroes anything past 90 degrees, so a non-zero reading means a live gesture.
-  float dt = (nowMs - lastRateMs) / 1000.0f;
-  lastRateMs = nowMs;
-  if (dt > 0.0f && dt < 0.5f) {
-    float tilt = tiltDeg();
-    float mag = fabsf(tilt);
-    int sign = (tilt > 0) - (tilt < 0);
-
-    int gear = 0;
-    if (mag > 0.0f) {
-      // Hysteresis: the threshold to climb into hours is higher than the one to
-      // fall back to minutes.
-      float split = TILT_GEAR_SPLIT_DEG + (activeGear == 2 ? -TILT_GEAR_HYST_DEG : TILT_GEAR_HYST_DEG);
-      gear = (mag > split) ? 2 : 1;
-    }
-
-    bool gearChanged = (gear != activeGear || sign != activeSign);
-    if (gearChanged) {
-      int prevGear = activeGear;
-      int prevSign = activeSign;
-      uint32_t prevHoldMs = nowMs - holdStartMs;
-
-      // Climbing straight through the shallow band into hours should move one
-      // hour, not 1h 01m: undo the single pass-through minute step.
-      if (prevGear == 1 && gear == 2 && sign == prevSign &&
-          passThroughMin && prevHoldMs <= GEAR_PASSTHROUGH_MS) {
-        dialOffset -= prevSign * STEP_MINUTE;
-      }
-
-      if (prevGear == 0 && nowMs - lastGestureMs > GESTURE_END_MS) gestureStartOffset = dialOffset;
-
-      activeGear = gear;
-      activeSign = sign;
-      holdStartMs = nowMs;
-
-      // Stepping down from hours to minutes is normally the user returning to
-      // level, so do not fire an immediate minute step on downshift.
-      bool downshift = (prevGear == 2 && gear == 1 && sign == prevSign);
-      stepPhase = (gear && !downshift) ? 1.0f : 0.0f;
-      passThroughMin = (prevGear == 0 && gear == 1);
-
-      if (gear) Serial.printf("tilt: %s %s (%.0f deg)\n",
-                              gear == 2 ? "HOURS" : "minutes",
-                              sign > 0 ? "forward" : "back", tilt);
-    }
-
-    if (activeGear || tiltVoided()) lastGestureMs = nowMs;
-
-    if (activeGear) {
-      if (!gearChanged) {
-        float held = (nowMs - holdStartMs) / 1000.0f;
-        float ramp = held / REPEAT_ACCEL_S;
-        if (ramp > 1.0f) ramp = 1.0f;
-        float hz = REPEAT_MIN_HZ + (REPEAT_MAX_HZ - REPEAT_MIN_HZ) * ramp;
-        stepPhase += hz * dt;
-      }
-      int32_t unit = (activeGear == 2) ? STEP_HOUR : STEP_MINUTE;
-      while (stepPhase >= 1.0f) {
-        stepPhase -= 1.0f;
-        dialOffset += activeSign * unit;
-        if (!gearChanged) passThroughMin = false;
-      }
-      lastTouchMs = nowMs;
-    }
-  }
-
-  if (dialOffset != 0 && nowMs - lastTouchMs > IDLE_RESET_MS) {
-    dialOffset = 0;
-    gestureStartOffset = 0;
+  DialStepResult step = dial.update(millis(), takeTap(), tiltDeg(), tiltVoided());
+  if (step.zoneDelta != 0) {
+    applyZone(zoneIndex + step.zoneDelta, true);
   }
 
   time_t base = time(nullptr);
@@ -237,7 +104,7 @@ void loop() {
     return;
   }
 
-  time_t moment = base + dialOffset;
+  time_t moment = base + dial.offsetSeconds();
   struct tm utc, loc;
   gmtime_r(&moment, &utc);
   localtime_r(&moment, &loc);

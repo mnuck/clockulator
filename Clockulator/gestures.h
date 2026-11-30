@@ -29,8 +29,8 @@ bool  gesturesReady();
 // device is being moved rather than held.
 float tiltDeg();
 
-// True from going past vertical, or from an edge strike, until level again.
-// tiltDeg() is zero throughout.
+// True from going past vertical, pitching steeply out of the tilt plane, or an
+// edge strike, until held near level again. tiltDeg() is zero throughout.
 bool tiltVoided();
 
 // True if the panel is currently face-down. Used at boot as the "held button"

@@ -30,9 +30,9 @@ static const int8_t TILT_SIGN = +1;
 static const float TILT_ENTER_DEG = 20.0f;
 static const float TILT_EXIT_DEG  = 12.0f;
 
-// Once void (see tiltVoid), tilt comes back only after this long near level. An
-// edge strike swings the filter through level for a sample or two, which must
-// not count.
+// Once void (see TiltState), tilt comes back only after this long near level.
+// An edge strike swings the filter through level for a sample or two, which
+// must not count.
 static const uint32_t TILT_REARM_MS = 200;
 
 // Tap, normalised by resting gravity. On the bench a deliberate strike measured
@@ -59,44 +59,52 @@ static const uint32_t ACCEL_STARTUP_MS = 250;   // sensor output settling after 
 static const float UPRIGHT_MIN = 0.70f;
 static const float ACCEL_EMA = 0.15f;   // ~100ms smoothing at ~370Hz polling
 
+// Calibration and tilt-control lifecycle. Kept as one explicit state machine
+// rather than separate booleans so handling suppression, desk-tap settling, and
+// modal resets cannot leave stale sub-flags armed.
+enum TiltState {
+  TILT_UNCALIBRATED = 0,  // waiting for upright stillness to learn level and |g|
+  TILT_SETTLING,          // holding tilt at zero after a desk tap before re-learning
+  TILT_READY,             // calibrated and inside the deadband
+  TILT_ACTIVE,            // actively reporting tilt outside the deadband
+  TILT_VOIDED,            // suppressed by steep handling or an edge tap until held level
+};
+
+enum FaceDownState {
+  FD_UP = 0,
+  FD_HELD,
+  FD_LATCHED,             // suppressed after portal exit until turned upright
+};
+
 static SensorQMI8658 QMI;
 static bool ready = false;
 
 static float gx0 = 0, gy0 = 0, gz0 = 1, gMag = 1.0f;   // resting gravity
-static float fax = 0, fay = 0, faz = 1;                  // smoothed
 static float neutralAngle = 0.0f;
-static bool haveNeutral = false;
+static float fax = 0, fay = 0, faz = 1;                // smoothed
+static bool reseedEma = false;
 
+static TiltState tiltState = TILT_UNCALIBRATED;
+static uint32_t stateSince = 0;
+static bool timerArmed = false;
+static bool relearnAfterSettle = false;
 static float curTilt = 0.0f;
-static bool tiltActive = false;
-// Past vertical, or struck on an edge, the device is being handled rather than
-// tilted as a control. Tilt then reads zero until it is level again. Without
-// this, holding it near 90 degrees -- as an edge tap does -- crossed the cutoff
-// over and over, and every crossing back was a new gesture stepping an hour.
-static bool tiltVoid = false;
-static bool rearmTracking = false;
-static uint32_t rearmSince = 0;
+
+static FaceDownState faceDownState = FD_UP;
+static uint32_t faceDownSince = 0;
+
 static TapKind pendingTap = TAP_NONE;
 static uint32_t lastTapMs = 0;
-static bool settling = false;         // after a desk tap: tilt reads zero
-static uint32_t settleSince = 0;
-static bool relearnPending = false;   // re-learn level when settling ends
-static uint32_t uprightSince = 0;
-static bool uprightTracking = false;
-static bool faceDownActive = false;
-static uint32_t faceDownSince = 0;
-static bool faceDownLatched = false;
-static bool reseedEma = false;
+static bool haveTapMs = false;
 
 bool gesturesReady() { return ready; }
 float tiltDeg() { return curTilt; }
-bool tiltVoided() { return tiltVoid; }
+bool tiltVoided() { return tiltState == TILT_VOIDED; }
 
-static void voidTilt() {
-  if (!tiltVoid) Serial.println("tilt: void until level");
-  tiltVoid = true;
-  rearmTracking = false;
-  tiltActive = false;
+static void enterVoided() {
+  if (tiltState != TILT_VOIDED) Serial.println("tilt: void until level");
+  tiltState = TILT_VOIDED;
+  timerArmed = false;
   curTilt = 0.0f;
 }
 
@@ -143,15 +151,15 @@ static bool captureNeutral() {
   neutralAngle = atan2f(gx0, gz0);
   fax = gx0; fay = gy0; faz = gz0;
   reseedEma = false;
-  haveNeutral = true;
+  tiltState = TILT_READY;
+  timerArmed = false;
+  curTilt = 0.0f;
   return true;
 }
 
 bool gesturesBegin() {
   Wire.begin(I2C_SDA, I2C_SCL);
 
-  // A cold power-up can leave the QMI8658 not yet answering; one failed read is
-  // not a reason to give up on it.
   // A cold power-up regularly leaves the QMI8658 not yet answering, and a short
   // retry burst is not always enough -- observed failing all of 5 x 200ms, which
   // leaves the device with no gestures at all until it is power-cycled again.
@@ -214,45 +222,33 @@ void gesturesPoll() {
   float amag = sqrtf(ax*ax + ay*ay + az*az);
 
   // --- tap ---------------------------------------------------------------
-  if (haveNeutral && amag > TAP_TRIGGER_REL * gMag && now - lastTapMs > TAP_REFRACTORY_MS) {
+  if (tiltState != TILT_UNCALIBRATED &&
+      amag > TAP_TRIGGER_REL * gMag &&
+      (!haveTapMs || now - lastTapMs > TAP_REFRACTORY_MS)) {
     TapKind kind = classifyImpact(ax, ay, az, amag);
     lastTapMs = millis();
+    haveTapMs = true;
     pendingTap = kind;
     // A flat desk tap means the device is sitting where it belongs, so re-learn
     // level once the impact settles. Tilt reads zero until then, so the reset
     // to real time is not undone by decaying pre-tap tilt or by the case still
     // ringing. The filter keeps running, so both are gone when settling ends.
-    // An edge strike happens in the hand, so the orientation then is
-    // meaningless -- cancel any pending re-learn too.
+    // An edge strike happens in the hand, so void tilt (which also cancels any
+    // pending desk-tap re-learn).
     if (kind == TAP_DESK) {
-      relearnPending = true;
-      settling = true;
-      tiltActive = false;
+      tiltState = TILT_SETTLING;
+      relearnAfterSettle = true;
+      stateSince = lastTapMs;
+      timerArmed = false;
       curTilt = 0.0f;
     } else {
-      relearnPending = false;
-      voidTilt();
+      relearnAfterSettle = false;
+      enterVoided();
     }
-    settleSince = lastTapMs;   // only matters while settling
     return;
   }
 
-  if (settling && now - settleSince >= NEUTRAL_SETTLE_MS) {
-    settling = false;
-    if (relearnPending) {
-      relearnPending = false;
-      // Do not retry a rejected capture: the device has probably been picked up,
-      // and a later one could take a hand-held tilt as level. Settle once more,
-      // since the filter did not run during the capture.
-      if (!captureNeutral()) {
-        settling = true;
-        settleSince = millis();
-      }
-      return;
-    }
-  }
-
-  // --- tilt --------------------------------------------------------------
+  // --- filter & face-down ------------------------------------------------
   if (reseedEma) {
     fax = ax; fay = ay; faz = az;
     reseedEma = false;
@@ -264,83 +260,113 @@ void gesturesPoll() {
 
   float m = sqrtf(fax*fax + fay*fay + faz*faz);
   bool down = (m > 0.05f) && (faz / m < -0.5f);
-  if (down) {
-    if (!faceDownLatched && !faceDownActive) {
-      faceDownActive = true;
-      faceDownSince = now;
-    }
-  } else {
-    faceDownActive = false;
-    faceDownLatched = false;
+  if (!down) {
+    faceDownState = FD_UP;
+  } else if (faceDownState == FD_UP) {
+    faceDownState = FD_HELD;
+    faceDownSince = now;
   }
 
-  if (!haveNeutral) {
-    // Booted face-down (or otherwise non-upright): capture neutral once placed
-    // upright and settled.
+  // --- tilt state machine ------------------------------------------------
+  if (tiltState == TILT_UNCALIBRATED) {
     if (m > 0.05f && faz / m >= UPRIGHT_MIN) {
-      if (!uprightTracking) {
-        uprightTracking = true;
-        uprightSince = now;
-      } else if (now - uprightSince >= NEUTRAL_SETTLE_MS) {
-        uprightTracking = false;
+      if (!timerArmed) {
+        timerArmed = true;
+        stateSince = now;
+      } else if (now - stateSince >= NEUTRAL_SETTLE_MS) {
+        timerArmed = false;
         captureNeutral();
       }
     } else {
-      uprightTracking = false;
+      timerArmed = false;
     }
     return;
   }
 
-  if (settling) return;   // tilt was zeroed by the tap
+  if (tiltState == TILT_SETTLING) {
+    if (now - stateSince < NEUTRAL_SETTLE_MS) return;
+    if (relearnAfterSettle) {
+      relearnAfterSettle = false;
+      // Do not retry a rejected capture: the device has probably been picked up,
+      // and a later one could take a hand-held tilt as level. Settle once more,
+      // since the filter did not run during the capture.
+      if (!captureNeutral()) {
+        tiltState = TILT_SETTLING;
+        stateSince = millis();
+      }
+      return;
+    }
+    tiltState = TILT_READY;
+  }
 
   // Pitching toward vertical in the Y-Z plane shrinks the X-Z projection into
-  // noise, making atan2f(fax, faz) swing wildly. Suppress tilt when less than
-  // half of gravity lies in the X-Z plane (pitched past ~60 deg).
+  // noise, making atan2f(fax, faz) swing wildly. Treat steep Y-Z pitch (<50% of
+  // gravity in X-Z, ~60 deg) the same as going past vertical in X-Z: void tilt
+  // until held near level again, so mid-swing hand rotation cannot clear void
+  // state before an edge tap.
   float xzMag = hypotf(fax, faz);
-  if (m <= 0.05f || xzMag / m < 0.5f) {
-    rearmTracking = false;
-    tiltActive = false;
-    curTilt = 0.0f;
+  bool outOfPlane = (m <= 0.05f || xzMag / m < 0.5f);
+  float deg = 0.0f;
+  if (!outOfPlane) {
+    float a = atan2f(fax, faz) - neutralAngle;
+    while (a >  (float)M_PI) a -= 2.0f * (float)M_PI;
+    while (a < -(float)M_PI) a += 2.0f * (float)M_PI;
+    deg = TILT_SIGN * a * 180.0f / (float)M_PI;
+  }
+
+  if (outOfPlane || fabsf(deg) > 90.0f) {
+    enterVoided();
     return;
   }
 
-  float a = atan2f(fax, faz) - neutralAngle;
-  while (a >  (float)M_PI) a -= 2.0f * (float)M_PI;
-  while (a < -(float)M_PI) a += 2.0f * (float)M_PI;
+  switch (tiltState) {
+    case TILT_VOIDED:
+      if (fabsf(deg) >= TILT_EXIT_DEG) {
+        timerArmed = false;
+      } else if (!timerArmed) {
+        timerArmed = true;
+        stateSince = now;
+      } else if (now - stateSince >= TILT_REARM_MS) {
+        tiltState = TILT_READY;
+        timerArmed = false;
+      }
+      break;
 
-  float deg = TILT_SIGN * a * 180.0f / (float)M_PI;
+    case TILT_READY:
+      if (fabsf(deg) > TILT_ENTER_DEG) {
+        tiltState = TILT_ACTIVE;
+        curTilt = deg;
+      }
+      break;
 
-  // Past vertical the reading is not a control input any more -- flipping the
-  // device over reads +-175 deg, which would otherwise scroll time wildly.
-  if (fabsf(deg) > 90.0f) {
-    voidTilt();
-  } else if (tiltVoid) {
-    if (fabsf(deg) >= TILT_EXIT_DEG) {
-      rearmTracking = false;
-    } else if (!rearmTracking) {
-      rearmTracking = true;
-      rearmSince = now;
-    } else if (now - rearmSince >= TILT_REARM_MS) {
-      tiltVoid = false;
-    }
-  } else {
-    if (!tiltActive && fabsf(deg) > TILT_ENTER_DEG) tiltActive = true;
-    else if (tiltActive && fabsf(deg) < TILT_EXIT_DEG) tiltActive = false;
-    curTilt = tiltActive ? deg : 0.0f;
+    case TILT_ACTIVE:
+      if (fabsf(deg) < TILT_EXIT_DEG) {
+        tiltState = TILT_READY;
+        curTilt = 0.0f;
+      } else {
+        curTilt = deg;
+      }
+      break;
+
+    default:
+      break;
   }
 }
 
 uint32_t faceDownHeldMs() {
-  return faceDownActive ? (millis() - faceDownSince) : 0;
+  return (faceDownState == FD_HELD) ? (millis() - faceDownSince) : 0;
 }
 
 void gesturesResetFaceDown() {
-  faceDownActive = false;
-  faceDownLatched = true;
+  faceDownState = FD_LATCHED;
   reseedEma = true;
-  tiltActive = false;
-  curTilt = 0.0f;
   pendingTap = TAP_NONE;
+  curTilt = 0.0f;
+  timerArmed = false;
+  relearnAfterSettle = false;
+  if (tiltState != TILT_UNCALIBRATED) {
+    tiltState = TILT_VOIDED;
+  }
 }
 
 float gravityZRatio() {

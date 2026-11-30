@@ -326,7 +326,7 @@ void netBegin(const char *posixTz) {
   WiFi.mode(WIFI_STA);
   wifi_config_t stored;
   if (esp_wifi_get_config(WIFI_IF_STA, &stored) == ESP_OK && stored.sta.ssid[0]) {
-    Serial.printf("wifi: erasing stored credentials for '%s'\n", (char *)stored.sta.ssid);
+    Serial.printf("wifi: erasing stored credentials for '%.32s'\n", (char *)stored.sta.ssid);
     wifi_config_t blank;
     memset(&blank, 0, sizeof blank);
     esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &blank);

@@ -17,4 +17,7 @@ void displayClocks(int utcH, int utcM, int locH, int locM, const char *locLabel,
 // Three centred lines, for setup/status screens.
 void displayMessage(const char *l1, const char *l2, const char *l3);
 
+// Boot splash: WiFi MAC in the upper half, 6-char git commit in the lower half.
+void displayBootInfo(const char *mac, const char *commit);
+
 #endif

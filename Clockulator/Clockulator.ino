@@ -58,6 +58,19 @@ static DialController dial;
 
 // Anything past 2020 means SNTP has landed at least once.
 static const time_t CLOCK_VALID_AFTER = 1600000000;
+static const uint32_t BOOT_SPLASH_MS = 2500;
+
+#define CLOCKULATOR_STR_(x) #x
+#define CLOCKULATOR_STR(x)  CLOCKULATOR_STR_(x)
+#ifdef CLOCKULATOR_COMMIT
+#  if defined(CLOCKULATOR_DIRTY) && CLOCKULATOR_DIRTY
+static const char *GIT_COMMIT = CLOCKULATOR_STR(CLOCKULATOR_COMMIT) "+";
+#  else
+static const char *GIT_COMMIT = CLOCKULATOR_STR(CLOCKULATOR_COMMIT);
+#  endif
+#else
+static const char *GIT_COMMIT = "unknown";
+#endif
 
 // Cached broken-down time so loop() only runs tz rules once a second or when
 // the user changes the offset or zone, rather than tens of thousands of times/s.
@@ -87,10 +100,14 @@ static void applyZone(int idx, bool persist) {
 void setup() {
   Serial.begin(115200);
   delay(200);
-  Serial.println("\nClockulator");
+
+  char mac[18];
+  netMacAddress(mac);
+  Serial.printf("\nClockulator %s (%s)\n", GIT_COMMIT, mac);
 
   displayBegin();
-  displayClocks(-1, -1, -1, -1, "", 0);
+  displayBootInfo(mac, GIT_COMMIT);
+  uint32_t splashStartMs = millis();
 
   dial.setLogger([](const char *line) { Serial.println(line); });
   if (!gesturesBegin()) {
@@ -102,6 +119,11 @@ void setup() {
   zoneIndex = prefs.getInt("zone", 0);
   if (zoneIndex < 0 || zoneIndex >= ZONE_COUNT) zoneIndex = 0;
   applyZone(zoneIndex, false);
+
+  uint32_t splashElapsedMs = millis() - splashStartMs;
+  if (splashElapsedMs < BOOT_SPLASH_MS) {
+    delay(BOOT_SPLASH_MS - splashElapsedMs);
+  }
 
   netBegin(ZONES[zoneIndex].posix);
 }

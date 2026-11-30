@@ -12,6 +12,12 @@ root="$(cd "$here/.." && pwd)"
 sketch="$root/Clockulator"
 tft_setup="$sketch/tft_setup.h"
 
+git_sha="$(git -C "$root" rev-parse --short=6 HEAD 2>/dev/null || echo unknown)"
+commit_flags="-DCLOCKULATOR_COMMIT=$git_sha"
+if [[ -n "$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null || true)" ]]; then
+  commit_flags="$commit_flags -DCLOCKULATOR_DIRTY=1"
+fi
+
 echo "==> Running host unit and trace tests"
 "$here/test.sh"
 
@@ -46,11 +52,11 @@ compile_mode() {
   local log_file="$tmp_dir/$mode-compile.log"
 
   mkdir -p "$build_dir"
-  echo "==> Compiling $mode mode"
+  echo "==> Compiling $mode mode (commit $git_sha)"
   "$cli" compile \
     --warnings default \
     --build-path "$build_dir" \
-    --build-property "compiler.cpp.extra_flags=$define -include \"$tft_setup\"$inc_flag -Wall -Wextra" \
+    --build-property "compiler.cpp.extra_flags=$define $commit_flags -include \"$tft_setup\"$inc_flag -Wall -Wextra" \
     "$sketch" >"$log_file" 2>&1 || {
       cat "$log_file" >&2
       exit 1

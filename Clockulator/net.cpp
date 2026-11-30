@@ -19,6 +19,13 @@
 
 static const char *NTP_SERVER = "pool.ntp.org";
 
+void netMacAddress(char out[18]) {
+  uint8_t mac[6] = { 0 };
+  esp_read_mac(mac, ESP_MAC_WIFI_STA);
+  snprintf(out, 18, "%02X:%02X:%02X:%02X:%02X:%02X",
+           mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+}
+
 // ---------------------------------------------------------------------------
 // Shared: starting SNTP, handing sync timestamps to loop(), and logging drift
 // ---------------------------------------------------------------------------

@@ -23,8 +23,15 @@ esac
 mode="$1"
 
 here="$(cd "$(dirname "$0")" && pwd)"
-sketch="$here/../Clockulator"
+root="$(cd "$here/.." && pwd)"
+sketch="$root/Clockulator"
 tft_setup="$sketch/tft_setup.h"
+
+git_sha="$(git -C "$root" rev-parse --short=6 HEAD 2>/dev/null || echo unknown)"
+commit_flags="-DCLOCKULATOR_COMMIT=$git_sha"
+if [[ -n "$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null || true)" ]]; then
+  commit_flags="$commit_flags -DCLOCKULATOR_DIRTY=1"
+fi
 
 cli="$(command -v arduino-cli || true)"
 if [[ -z "$cli" ]]; then
@@ -52,13 +59,13 @@ if [[ -z "$port" ]]; then
   exit 1
 fi
 
-echo "mode: $mode   port: $port"
+echo "mode: $mode   commit: $git_sha   port: $port"
 # compiler.cpp.extra_flags is the platform's hook for user flags and is empty by
-# default; both the mode macro and TFT_eSPI's setup header apply to C++ units.
-# Two other properties must not be overridden: build.defines, where PSRAM=opi
-# puts -DBOARD_HAS_PSRAM, and build.extra_flags, which the ESP32 platform uses
-# for -DESP32 and the core debug level.
+# default; the mode macro, commit stamp, and TFT_eSPI setup header apply to C++
+# units. Two other properties must not be overridden: build.defines, where
+# PSRAM=opi puts -DBOARD_HAS_PSRAM, and build.extra_flags, which the ESP32
+# platform uses for -DESP32 and the core debug level.
 "$cli" compile \
   --build-path "$sketch/build/$mode" \
-  --build-property "compiler.cpp.extra_flags=$define -include \"$tft_setup\"" \
+  --build-property "compiler.cpp.extra_flags=$define $commit_flags -include \"$tft_setup\"" \
   --upload -p "$port" "$sketch"

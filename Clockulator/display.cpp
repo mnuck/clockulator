@@ -120,6 +120,39 @@ void displayMessage(const char *l1, const char *l2, const char *l3) {
   lastFrame.valid = false;   // repaint immediately when returning to the clock
 }
 
+void displayBootInfo(const char *mac, const char *commit) {
+  TFT_eSPI &g = spriteOk ? (TFT_eSPI &)frame : tft;
+  g.fillRect(0, 0, 240, 240, COL_BG);
+  g.setTextDatum(TC_DATUM);
+
+  g.setTextColor(COL_LABEL, COL_BG);
+  g.drawString("MAC", 120, 10, 2);
+
+  g.setTextColor(COL_TIME, COL_BG);
+  if (mac && strlen(mac) == 17 && mac[8] == ':') {
+    // A 17-char "AA:BB:CC:DD:EE:FF" string is ~245px wide in Font 4 (26px tall)
+    // and overflows the 240px panel; split into OUI and NIC lines (~115px each).
+    char oui[9];
+    memcpy(oui, mac, 8);
+    oui[8] = '\0';
+    g.drawString(oui,     120, 36, 4);
+    g.drawString(mac + 9, 120, 70, 4);
+  } else if (mac) {
+    g.drawString(mac, 120, 56, 2);
+  }
+
+  g.drawFastHLine(20, RULE_Y, 200, COL_RULE);
+
+  g.setTextColor(COL_LABEL, COL_BG);
+  g.drawString("COMMIT", 120, 132, 2);
+
+  g.setTextColor(COL_TIME, COL_BG);
+  g.drawString(commit && *commit ? commit : "unknown", 120, 166, 4);
+
+  if (spriteOk) frame.pushSprite(0, 0);
+  lastFrame.valid = false;
+}
+
 // TFT_eSprite derives from TFT_eSPI, so this serves both the sprite and the
 // direct-to-panel path unchanged.
 static void drawClock(TFT_eSPI &g, int y, int h, int m, float phase) {

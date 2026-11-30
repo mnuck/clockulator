@@ -14,6 +14,10 @@
 // Both take the currently selected zone, because starting SNTP resets TZ as a
 // side effect and has to be handed the live zone back.
 
+// Formats the factory WiFi station MAC ("AA:BB:CC:DD:EE:FF") from eFuse
+// without starting the radio.
+void netMacAddress(char out[18]);
+
 // Once, from setup(), after the display and gestures are up.
 void netBegin(const char *posixTz);
 

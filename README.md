@@ -40,6 +40,8 @@ gesture.
 - **Tap its left or right edge on the desk** to change timezone (see `zones.h`)
 - Ten seconds untouched also returns to the present
 - The digits carry a slow colour shimmer keyed to the time of day
+- At power-on, briefly shows the device's WiFi MAC address and 6-character git
+  commit before switching to the clock
 
 Timezone selection persists across reboots.
 

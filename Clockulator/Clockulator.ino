@@ -131,9 +131,11 @@ void loop() {
       break;
     case TAP_LEFT:
       applyZone(zoneIndex - 1, true);   // edge strikes change zone and
-      break;                            // deliberately leave the offset alone,
-    case TAP_RIGHT:                     // so a moment can be compared across zones
+      lastTouchMs = nowMs;              // deliberately leave the offset alone,
+      break;                            // so a moment can be compared across zones
+    case TAP_RIGHT:
       applyZone(zoneIndex + 1, true);
+      lastTouchMs = nowMs;
       break;
     default:
       break;

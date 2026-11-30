@@ -60,6 +60,8 @@ static bool tiltActive = false;
 static TapKind pendingTap = TAP_NONE;
 static uint32_t lastTapMs = 0;
 static uint32_t relearnNeutralAt = 0;
+static uint32_t uprightSince = 0;
+static bool uprightTracking = false;
 static uint32_t faceDownSince = 0;
 static bool faceDownLatched = false;
 static bool reseedEma = false;
@@ -68,8 +70,9 @@ bool gesturesReady() { return ready; }
 float tiltDeg() { return curTilt; }
 
 // Average gravity while the device sits still, and take that as level. Also
-// records |g|, which every threshold is scaled against.
-static void captureNeutral() {
+// records |g|, which every threshold is scaled against. Rejects non-upright
+// orientations (e.g. booted face-down to force the setup portal).
+static bool captureNeutral() {
   float sx = 0, sy = 0, sz = 0;
   int n = 0;
   uint32_t until = millis() + 400;
@@ -77,14 +80,17 @@ static void captureNeutral() {
     float ax, ay, az;
     if (QMI.getDataReady() && QMI.getAccelerometer(ax, ay, az)) { sx += ax; sy += ay; sz += az; n++; }
   }
-  if (!n) return;
-  gx0 = sx / n; gy0 = sy / n; gz0 = sz / n;
-  float m = sqrtf(gx0*gx0 + gy0*gy0 + gz0*gz0);
-  gMag = (m > 0.05f) ? m : 1.0f;
+  if (!n) return false;
+  float ax0 = sx / n, ay0 = sy / n, az0 = sz / n;
+  float m = sqrtf(ax0*ax0 + ay0*ay0 + az0*az0);
+  if (m <= 0.05f || az0 / m < 0.5f) return false;
+  gx0 = ax0; gy0 = ay0; gz0 = az0;
+  gMag = m;
   neutralAngle = atan2f(gx0, gz0);
   fax = gx0; fay = gy0; faz = gz0;
   reseedEma = false;
   haveNeutral = true;
+  return true;
 }
 
 bool gesturesBegin() {
@@ -148,7 +154,7 @@ void gesturesPoll() {
   float amag = sqrtf(ax*ax + ay*ay + az*az);
 
   // --- tap ---------------------------------------------------------------
-  if (amag > TAP_TRIGGER_REL * gMag && now - lastTapMs > TAP_REFRACTORY_MS) {
+  if (haveNeutral && amag > TAP_TRIGGER_REL * gMag && now - lastTapMs > TAP_REFRACTORY_MS) {
     TapKind kind = classifyImpact(ax, ay, az, amag);
     lastTapMs = millis();
     pendingTap = kind;
@@ -175,7 +181,32 @@ void gesturesPoll() {
     fay += (ay - fay) * ACCEL_EMA;
     faz += (az - faz) * ACCEL_EMA;
   }
-  if (!haveNeutral) return;
+
+  float m = sqrtf(fax*fax + fay*fay + faz*faz);
+  bool down = (m > 0.05f) && (faz / m < -0.5f);
+  if (down) {
+    if (!faceDownLatched && !faceDownSince) faceDownSince = millis();
+  } else {
+    faceDownSince = 0;
+    faceDownLatched = false;
+  }
+
+  if (!haveNeutral) {
+    // Booted face-down (or otherwise non-upright): capture neutral once placed
+    // upright and settled.
+    if (m > 0.05f && faz / m > 0.5f) {
+      if (!uprightTracking) {
+        uprightTracking = true;
+        uprightSince = now;
+      } else if (now - uprightSince >= NEUTRAL_SETTLE_MS) {
+        uprightTracking = false;
+        captureNeutral();
+      }
+    } else {
+      uprightTracking = false;
+    }
+    return;
+  }
 
   float a = atan2f(fax, faz) - neutralAngle;
   while (a >  (float)M_PI) a -= 2.0f * (float)M_PI;
@@ -192,15 +223,6 @@ void gesturesPoll() {
     if (!tiltActive && fabsf(deg) > TILT_ENTER_DEG) tiltActive = true;
     else if (tiltActive && fabsf(deg) < TILT_EXIT_DEG) tiltActive = false;
     curTilt = tiltActive ? deg : 0.0f;
-  }
-
-  float m = sqrtf(fax*fax + fay*fay + faz*faz);
-  bool down = (m > 0.05f) && (faz / m < -0.5f);
-  if (down) {
-    if (!faceDownLatched && !faceDownSince) faceDownSince = millis();
-  } else {
-    faceDownSince = 0;
-    faceDownLatched = false;
   }
 }
 

@@ -59,9 +59,11 @@ static float curTilt = 0.0f;
 static bool tiltActive = false;
 static TapKind pendingTap = TAP_NONE;
 static uint32_t lastTapMs = 0;
-static uint32_t relearnNeutralAt = 0;
+static bool relearnPending = false;
+static uint32_t relearnSince = 0;
 static uint32_t uprightSince = 0;
 static bool uprightTracking = false;
+static bool faceDownActive = false;
 static uint32_t faceDownSince = 0;
 static bool faceDownLatched = false;
 static bool reseedEma = false;
@@ -78,8 +80,8 @@ static bool captureNeutral() {
   float sx = 0, sy = 0, sz = 0, sm = 0;
   float minM = 1e9f, maxM = 0.0f;
   int n = 0;
-  uint32_t until = millis() + 400;
-  while (millis() < until) {
+  uint32_t start = millis();
+  while (millis() - start < 400) {
     float ax, ay, az;
     if (QMI.getDataReady() && QMI.getAccelerometer(ax, ay, az)) {
       float m = sqrtf(ax*ax + ay*ay + az*az);
@@ -140,8 +142,8 @@ bool gesturesBegin() {
 // TAP_FOLLOW_MS, which is imperceptible and only happens on a real strike.
 static TapKind classifyImpact(float ax, float ay, float az, float amag) {
   float bx = ax, by = ay, bz = az, best = amag;
-  uint32_t until = millis() + TAP_FOLLOW_MS;
-  while (millis() < until) {
+  uint32_t start = millis();
+  while (millis() - start < TAP_FOLLOW_MS) {
     float x, y, z;
     if (QMI.getDataReady() && QMI.getAccelerometer(x, y, z)) {
       float m = sqrtf(x*x + y*y + z*z);
@@ -177,18 +179,19 @@ void gesturesPoll() {
     // An edge strike happens in the hand, so the orientation then is
     // meaningless -- cancel any pending re-learn too.
     if (kind == TAP_DESK) {
-      relearnNeutralAt = lastTapMs + NEUTRAL_SETTLE_MS;
+      relearnPending = true;
+      relearnSince = lastTapMs;
       tiltActive = false;
       curTilt = 0.0f;
       reseedEma = true;
     } else {
-      relearnNeutralAt = 0;
+      relearnPending = false;
     }
     return;
   }
 
-  if (relearnNeutralAt && now >= relearnNeutralAt) {
-    relearnNeutralAt = 0;
+  if (relearnPending && now - relearnSince >= NEUTRAL_SETTLE_MS) {
+    relearnPending = false;
     captureNeutral();
     curTilt = 0.0f;
     return;
@@ -207,9 +210,12 @@ void gesturesPoll() {
   float m = sqrtf(fax*fax + fay*fay + faz*faz);
   bool down = (m > 0.05f) && (faz / m < -0.5f);
   if (down) {
-    if (!faceDownLatched && !faceDownSince) faceDownSince = millis();
+    if (!faceDownLatched && !faceDownActive) {
+      faceDownActive = true;
+      faceDownSince = now;
+    }
   } else {
-    faceDownSince = 0;
+    faceDownActive = false;
     faceDownLatched = false;
   }
 
@@ -249,11 +255,11 @@ void gesturesPoll() {
 }
 
 uint32_t faceDownHeldMs() {
-  return faceDownSince ? (millis() - faceDownSince) : 0;
+  return faceDownActive ? (millis() - faceDownSince) : 0;
 }
 
 void gesturesResetFaceDown() {
-  faceDownSince = 0;
+  faceDownActive = false;
   faceDownLatched = true;
   reseedEma = true;
   tiltActive = false;
@@ -270,8 +276,8 @@ bool screenFacingDown() {
   if (!ready) return false;
   float sz = 0, mag = 0;
   int n = 0;
-  uint32_t until = millis() + 250;
-  while (millis() < until) {
+  uint32_t start = millis();
+  while (millis() - start < 250) {
     float ax, ay, az;
     if (QMI.getDataReady() && QMI.getAccelerometer(ax, ay, az)) {
       sz += az;

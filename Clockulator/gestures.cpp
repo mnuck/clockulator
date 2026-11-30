@@ -17,27 +17,16 @@ static void serialLog(const char *line) {
   Serial.println(line);
 }
 
-static uint32_t hwNowMs(void *) {
-  return millis();
-}
-
-static bool hwReadAccel(float *ax, float *ay, float *az, void *) {
-  return QMI.getDataReady() && QMI.getAccelerometer(*ax, *ay, *az);
-}
-
-static const ImuSampleSource HW_SRC = { nullptr, hwNowMs, hwReadAccel };
-
 bool gesturesReady() { return ready; }
 float tiltDeg() { return engine.tiltDeg(); }
 bool tiltVoided() { return engine.tiltVoided(); }
 uint32_t faceDownHeldMs() { return engine.faceDownHeldMs(millis()); }
-void gesturesResetFaceDown() { engine.resetFaceDown(); }
 float gravityZRatio() { return engine.gravityZRatio(); }
 TapKind takeTap() { return engine.takeTap(); }
 
 bool screenFacingDown() {
   if (!ready) return false;
-  return engine.measureScreenFacingDown(HW_SRC);
+  return engine.screenFacingDown();
 }
 
 bool gesturesBegin() {
@@ -69,15 +58,24 @@ bool gesturesBegin() {
 
   // The output swings wildly for about 100 ms after enabling: measured up to
   // 7.8 times gravity with the board at rest, and steady to 0.3% by 150 ms.
-  // Averaged in, it skews level and |g|, and captureNeutral() rejects it.
+  // Averaged in, it skews level and |g|, and calibration rejects it.
   delay(ACCEL_STARTUP_MS);
-  engine.captureNeutral(HW_SRC);
+
+  uint32_t start = millis();
+  engine.beginBootCalibration(start);
+  while (millis() - start < GestureEngine::NEUTRAL_CAPTURE_MS) {
+    float ax, ay, az;
+    if (QMI.getDataReady() && QMI.getAccelerometer(ax, ay, az)) {
+      engine.pollSample(millis(), ax, ay, az);
+    }
+  }
+  engine.finishBootCalibration();
   return true;
 }
 
 void gesturesPoll() {
-  if (!ready) return;
+  if (!ready || !QMI.getDataReady()) return;
   float ax, ay, az;
-  if (!hwReadAccel(&ax, &ay, &az, nullptr)) return;
-  engine.pollSample(millis(), ax, ay, az, HW_SRC);
+  if (!QMI.getAccelerometer(ax, ay, az)) return;
+  engine.pollSample(millis(), ax, ay, az);
 }

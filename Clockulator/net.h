@@ -17,8 +17,8 @@
 // Once, from setup(), after the display and gestures are up.
 void netBegin(const char *posixTz);
 
-// Every loop(). Never blocks, except in the home build: the setup portal is
-// modal by design, and a reconnect can wait up to a second for a disconnect.
+// Every loop(). Never blocks, except when the home build's setup portal is
+// explicitly open (modal by design).
 void netPoll(const char *posixTz);
 
 #endif

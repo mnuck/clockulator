@@ -83,13 +83,16 @@ static void startSntp(const char *posixTz) {
 // authentication -- WiFiManager registers /update and /u unconditionally. That
 // is acceptable at home, and it is why the company build leaves WiFiManager out.
 static const char *AP_NAME = "Clockulator";
-static const uint32_t PORTAL_TIMEOUT_S  = 180;
-static const uint32_t FACE_DOWN_HOLD_MS = 3000;
-static const uint32_t WIFI_RETRY_MS     = 30000;
-static const uint32_t SYNC_INTERVAL_MS  = 60UL * 1000;   // the original resynced every 60s
+static const uint32_t PORTAL_TIMEOUT_S        = 180;
+static const uint32_t FACE_DOWN_HOLD_MS       = 3000;
+static const uint32_t WIFI_RETRY_MS           = 30000;
+static const uint32_t WIFI_DISCONNECT_WAIT_MS = 1000;
+static const uint32_t SYNC_INTERVAL_MS        = 60UL * 1000;   // the original resynced every 60s
 
 static uint32_t lastWifiAttemptMs = 0;
 static bool wifiWasConnected = false;
+static bool wifiDisconnecting = false;
+static uint32_t disconnectStartMs = 0;
 
 // Shown while the portal is up, so the screen is not just a blank clock.
 static void onPortalStart(WiFiManager *wm) {
@@ -99,6 +102,8 @@ static void onPortalStart(WiFiManager *wm) {
 }
 
 // Modal: blocks until provisioned or timed out, then returns to being a clock.
+// GestureEngine detects the polling gap on the next sample and latches
+// face-down automatically, so no explicit gesture reset is needed here.
 static void enterConfigPortal() {
   Serial.println("wifi: entering config portal on request");
   WiFiManager wm;
@@ -109,7 +114,7 @@ static void enterConfigPortal() {
 
   lastWifiAttemptMs = millis();
   wifiWasConnected = (WiFi.status() == WL_CONNECTED);
-  gesturesResetFaceDown();
+  wifiDisconnecting = false;
   displayForceRedraw();
 }
 
@@ -121,7 +126,7 @@ static void startWifi() {
 }
 
 void netBegin(const char *posixTz) {
-  // Face-down at boot forces the portal too.
+  // Face-down at boot forces the portal too (measured during gesturesBegin()).
   bool forcePortal = screenFacingDown();
   if (forcePortal) Serial.println("wifi: booted face-down, forcing config portal");
 
@@ -140,7 +145,7 @@ void netBegin(const char *posixTz) {
   // down the connection that was just established.
   lastWifiAttemptMs = millis();
   wifiWasConnected = (WiFi.status() == WL_CONNECTED);
-  if (forcePortal) gesturesResetFaceDown();
+  wifiDisconnecting = false;
   displayForceRedraw();
 
   sntp_set_sync_interval(SYNC_INTERVAL_MS);
@@ -160,6 +165,7 @@ void netPoll(const char *posixTz) {
   if (isConnected != wifiWasConnected) {
     wifiWasConnected = isConnected;
     if (isConnected) {
+      wifiDisconnecting = false;
       Serial.printf("wifi: [%lu ms] connected, ip %s\n", (unsigned long)nowMs, WiFi.localIP().toString().c_str());
     } else {
       // Give the ESP32 stack's own auto-reconnect a full retry window before
@@ -168,12 +174,21 @@ void netPoll(const char *posixTz) {
       Serial.printf("wifi: [%lu ms] connection lost (status=%d)\n", (unsigned long)nowMs, (int)WiFi.status());
     }
   }
-  if (!isConnected && nowMs - lastWifiAttemptMs > WIFI_RETRY_MS) {
-    Serial.println("wifi: retrying");
-    // Wait for disconnect to finish so STA.connect() inside WiFi.begin() does
-    // not see a stale connected bit (e.g. after LOST_IP) and skip reconnecting.
-    WiFi.disconnect(false, false, 1000);
-    startWifi();
+  if (!isConnected) {
+    if (wifiDisconnecting) {
+      if (nowMs - disconnectStartMs >= WIFI_DISCONNECT_WAIT_MS) {
+        wifiDisconnecting = false;
+        startWifi();
+      }
+    } else if (nowMs - lastWifiAttemptMs > WIFI_RETRY_MS) {
+      Serial.println("wifi: retrying");
+      // Initiate async disconnect and let WIFI_DISCONNECT_WAIT_MS elapse across
+      // loop() passes before WiFi.begin(), so STA.connect() never sees a stale
+      // connected bit (e.g. after LOST_IP) and gestures never stall.
+      WiFi.disconnect(false, false);
+      wifiDisconnecting = true;
+      disconnectStartMs = nowMs;
+    }
   }
 }
 

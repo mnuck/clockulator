@@ -27,20 +27,17 @@ float tiltDeg();
 // edge strike, until held near level again. tiltDeg() is zero throughout.
 bool tiltVoided();
 
-// True if the panel is currently face-down. Used at boot as the "held button"
-// this hardware does not have, to force the WiFi config portal.
+// True if the panel was face-down during gesturesBegin()'s boot sample pass.
+// Used at boot as the "held button" this hardware does not have, to force the
+// WiFi config portal without a second blocking I2C wait.
 bool screenFacingDown();
 
 // Live az/|a|: +1 face-up, -1 face-down.
 float gravityZRatio();
 
-// How long the device has been continuously face-down, in ms (0 if it is not).
+// How long the device has been continuously face-down, in ms (0 if it is not,
+// or after a modal stall until turned upright again).
 uint32_t faceDownHeldMs();
-
-// Clears the face-down hold timer, reseeds the accelerometer filter on the next
-// sample, and latches until the device is turned upright. Call after a modal
-// block (such as the setup portal) so returning from it cannot re-trigger.
-void gesturesResetFaceDown();
 
 // Returns the pending tap and clears it.
 TapKind takeTap();

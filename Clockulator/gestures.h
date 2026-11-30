@@ -29,6 +29,10 @@ bool  gesturesReady();
 // device is being moved rather than held.
 float tiltDeg();
 
+// True from going past vertical, or from an edge strike, until level again.
+// tiltDeg() is zero throughout.
+bool tiltVoided();
+
 // True if the panel is currently face-down. Used at boot as the "held button"
 // this hardware does not have, to force the WiFi config portal.
 bool screenFacingDown();

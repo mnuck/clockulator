@@ -92,6 +92,21 @@ static float stepPhase = 0.0f;
 static bool passThroughMin = false;
 static uint32_t lastTouchMs = 0;
 
+// Where the dial stood before the current tilt, so an edge tap can undo it:
+// reaching an edge means swinging the device through both gears. A gesture is
+// over once level this long; shorter gaps are the strike shaking the filter.
+static const uint32_t GESTURE_END_MS = 200;
+static int32_t gestureStartOffset = 0;
+static uint32_t lastGestureMs = 0;
+
+static void undoTiltForEdgeTap(uint32_t nowMs) {
+  if (nowMs - lastGestureMs > GESTURE_END_MS) return;
+  if (dialOffset != gestureStartOffset) {
+    Serial.printf("tilt: undid %ld min on edge tap\n", (long)(dialOffset - gestureStartOffset) / 60);
+  }
+  dialOffset = gestureStartOffset;
+}
+
 void setup() {
   Serial.begin(115200);
   delay(200);
@@ -122,6 +137,7 @@ void loop() {
   switch (takeTap()) {
     case TAP_DESK:
       dialOffset = 0;            // flat tap: back to real time
+      gestureStartOffset = 0;
       activeGear = 0;
       activeSign = 0;
       stepPhase = 0.0f;
@@ -130,10 +146,12 @@ void loop() {
       Serial.println("tap: desk - back to real time");
       break;
     case TAP_LEFT:
+      undoTiltForEdgeTap(nowMs);
       applyZone(zoneIndex - 1, true);   // edge strikes change zone and
       lastTouchMs = nowMs;              // deliberately leave the offset alone,
       break;                            // so a moment can be compared across zones
     case TAP_RIGHT:
+      undoTiltForEdgeTap(nowMs);
       applyZone(zoneIndex + 1, true);
       lastTouchMs = nowMs;
       break;
@@ -171,6 +189,8 @@ void loop() {
         dialOffset -= prevSign * STEP_MINUTE;
       }
 
+      if (prevGear == 0 && nowMs - lastGestureMs > GESTURE_END_MS) gestureStartOffset = dialOffset;
+
       activeGear = gear;
       activeSign = sign;
       holdStartMs = nowMs;
@@ -185,6 +205,8 @@ void loop() {
                               gear == 2 ? "HOURS" : "minutes",
                               sign > 0 ? "forward" : "back", tilt);
     }
+
+    if (activeGear || tiltVoided()) lastGestureMs = nowMs;
 
     if (activeGear) {
       if (!gearChanged) {
@@ -206,6 +228,7 @@ void loop() {
 
   if (dialOffset != 0 && nowMs - lastTouchMs > IDLE_RESET_MS) {
     dialOffset = 0;
+    gestureStartOffset = 0;
   }
 
   time_t base = time(nullptr);

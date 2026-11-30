@@ -30,6 +30,11 @@ static const int8_t TILT_SIGN = +1;
 static const float TILT_ENTER_DEG = 20.0f;
 static const float TILT_EXIT_DEG  = 12.0f;
 
+// Once void (see tiltVoid), tilt comes back only after this long near level. An
+// edge strike swings the filter through level for a sample or two, which must
+// not count.
+static const uint32_t TILT_REARM_MS = 200;
+
 // Tap, normalised by resting gravity. On the bench a deliberate strike measured
 // 7-9 and handling noise stayed under 1.9, which put this at 3.5. Days of actual
 // use showed that was too high -- real taps are softer than test taps. Lowered
@@ -64,6 +69,13 @@ static bool haveNeutral = false;
 
 static float curTilt = 0.0f;
 static bool tiltActive = false;
+// Past vertical, or struck on an edge, the device is being handled rather than
+// tilted as a control. Tilt then reads zero until it is level again. Without
+// this, holding it near 90 degrees -- as an edge tap does -- crossed the cutoff
+// over and over, and every crossing back was a new gesture stepping an hour.
+static bool tiltVoid = false;
+static bool rearmTracking = false;
+static uint32_t rearmSince = 0;
 static TapKind pendingTap = TAP_NONE;
 static uint32_t lastTapMs = 0;
 static bool settling = false;         // after a desk tap: tilt reads zero
@@ -78,6 +90,15 @@ static bool reseedEma = false;
 
 bool gesturesReady() { return ready; }
 float tiltDeg() { return curTilt; }
+bool tiltVoided() { return tiltVoid; }
+
+static void voidTilt() {
+  if (!tiltVoid) Serial.println("tilt: void until level");
+  tiltVoid = true;
+  rearmTracking = false;
+  tiltActive = false;
+  curTilt = 0.0f;
+}
 
 // Average gravity while the device sits still, and take that as level. Also
 // records |g|, which every threshold is scaled against. All checks are
@@ -210,6 +231,7 @@ void gesturesPoll() {
       curTilt = 0.0f;
     } else {
       relearnPending = false;
+      voidTilt();
     }
     settleSince = lastTapMs;   // only matters while settling
     return;
@@ -276,6 +298,7 @@ void gesturesPoll() {
   // half of gravity lies in the X-Z plane (pitched past ~60 deg).
   float xzMag = hypotf(fax, faz);
   if (m <= 0.05f || xzMag / m < 0.5f) {
+    rearmTracking = false;
     tiltActive = false;
     curTilt = 0.0f;
     return;
@@ -290,8 +313,16 @@ void gesturesPoll() {
   // Past vertical the reading is not a control input any more -- flipping the
   // device over reads +-175 deg, which would otherwise scroll time wildly.
   if (fabsf(deg) > 90.0f) {
-    tiltActive = false;
-    curTilt = 0.0f;
+    voidTilt();
+  } else if (tiltVoid) {
+    if (fabsf(deg) >= TILT_EXIT_DEG) {
+      rearmTracking = false;
+    } else if (!rearmTracking) {
+      rearmTracking = true;
+      rearmSince = now;
+    } else if (now - rearmSince >= TILT_REARM_MS) {
+      tiltVoid = false;
+    }
   } else {
     if (!tiltActive && fabsf(deg) > TILT_ENTER_DEG) tiltActive = true;
     else if (tiltActive && fabsf(deg) < TILT_EXIT_DEG) tiltActive = false;

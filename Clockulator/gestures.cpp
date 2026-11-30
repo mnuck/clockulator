@@ -238,6 +238,16 @@ void gesturesPoll() {
     return;
   }
 
+  // Pitching toward vertical in the Y-Z plane shrinks the X-Z projection into
+  // noise, making atan2f(fax, faz) swing wildly. Suppress tilt when less than
+  // half of gravity lies in the X-Z plane (pitched past ~60 deg).
+  float xzMag = hypotf(fax, faz);
+  if (m <= 0.05f || xzMag / m < 0.5f) {
+    tiltActive = false;
+    curTilt = 0.0f;
+    return;
+  }
+
   float a = atan2f(fax, faz) - neutralAngle;
   while (a >  (float)M_PI) a -= 2.0f * (float)M_PI;
   while (a < -(float)M_PI) a += 2.0f * (float)M_PI;

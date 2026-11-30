@@ -4,5 +4,6 @@ build/
 *.bin
 *.elf
 
-# Company-mode network credentials
-Clockulator/wifi_config.h
+# Company-mode network credentials (and any .office/.home/backup variants)
+Clockulator/wifi_config.h*
+!Clockulator/wifi_config.h.example

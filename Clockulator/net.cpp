@@ -322,8 +322,12 @@ void netBegin(const char *posixTz) {
   //    "started" event has arrived, which is just after WiFi.mode() returns, so
   //    called here it silently erases nothing.
   // Setting the config needs WiFi initialised but not started, and leaves the
-  // mode alone.
-  WiFi.mode(WIFI_STA);
+  // mode alone. Wait for STA_START before tearing WiFi back down below: bare
+  // WiFi.mode(WIFI_STA) returns before sys_evt runs wifi_start(), so an
+  // immediate WiFi.mode(WIFI_OFF) races with esp_wifi_internal_reg_rxcb()
+  // ("netstack cb reg failed with 12308", ESP_ERR_WIFI_STOP_STATE) and with
+  // STAClass::onDisable() deleting the interface event group.
+  WiFi.STA.begin(false);
   wifi_config_t stored;
   if (esp_wifi_get_config(WIFI_IF_STA, &stored) == ESP_OK && stored.sta.ssid[0]) {
     Serial.printf("wifi: erasing stored credentials for '%.32s'\n", (char *)stored.sta.ssid);

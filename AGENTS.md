@@ -9,18 +9,22 @@ what the device does; this file covers what is not obvious from the code.
   encoder). It is legacy and uses a different board and library set. The
   board settings and tools below do not apply to it.
 - `Clockulator/` is the ESP32-S3 build for a Waveshare ESP32-S3-LCD-1.3 viewed
-  through a prism. Networking lives in `net.cpp`, sensing in `gestures.cpp`,
-  rendering in `display.cpp`, timezones in `zones.h`.
-- `tools/` holds `flash.sh` (build and upload) and `cap.py` (reset the board and
-  capture serial output from boot).
+  through a prism. Networking lives in `net.cpp`, sensing in `gestures.cpp` and
+  `gesture_engine.cpp`, gear stepping in `dial.cpp`, rendering in `display.cpp`
+  (with TFT_eSPI pin/driver setup in `tft_setup.h`), and timezones in `zones.h`.
+- `tools/` holds `flash.sh` (build and upload), `check.sh` (run host tests,
+  compile both modes, and verify binary invariants), `test.sh` (host unit and
+  CSV trace tests), and `cap.py` (capture serial output, resetting by default).
 
 An Arduino sketch's folder name must match its `.ino`, so do not rename either
 directory without renaming the sketch.
 
 ## Building
 
+    tools/check.sh
     tools/flash.sh home|company [port]
-    tools/cap.py [seconds] [port]
+    tools/cap.py [--no-reset] [seconds] [port]
+    tools/test.sh [--replay trace.csv]
 
 - Board settings live in `Clockulator/sketch.yaml`. Do not hand-edit the FQBN
   string; regenerate it with `arduino-cli board attach`.
@@ -44,12 +48,15 @@ directory without renaming the sketch.
 
 These were each found on the hardware; the code carries the details.
 
-- **TFT_eSPI needs local fixes that are not in this repo.** In the library's
-  `User_Setup.h`: `#define USE_FSPI_PORT` and `#define TFT_MISO -1`. In
-  `Processors/TFT_eSPI_ESP32_S3.h`: drop the S3 from the block that aliases
-  `TFT_MISO` to `TFT_MOSI`. Without the first, `tft.begin()` crashes with
-  StoreProhibited; without the second, it hangs for ever on the SPI busy flag.
-  A library update or a fresh machine silently reintroduces both.
+- **TFT_eSPI needs one local fix in the library.** Pinout, `USE_FSPI_PORT`
+  (without which `tft.begin()` crashes with StoreProhibited), and
+  `TFT_MISO -1` live in `Clockulator/tft_setup.h`, injected via `-include` by
+  `flash.sh` and `check.sh`. In the library's
+  `Processors/TFT_eSPI_ESP32_S3.h`, still drop `CONFIG_IDF_TARGET_ESP32S3`
+  from the block that aliases `TFT_MISO` onto `TFT_MOSI` (without which SPI
+  hangs on the busy flag); `display.cpp` checks `TFT_MISO == -1` after
+  `<TFT_eSPI.h>` so an unpatched library fails to compile rather than hanging
+  at boot.
 - **The QMI8658 does not honour its configured accelerometer range.** Asking for
   8G has been observed reading half scale. Every threshold is therefore a
   multiple of *measured* resting gravity. Never introduce an absolute-g
@@ -100,9 +107,9 @@ These were each found on the hardware; the code carries the details.
 - Prefer measuring on the hardware to reasoning about it. `cap.py` output is the
   source of truth. Log lines use the prefixes `wifi:`, `ntp:`, `zone:`, `tap:`,
   and `tilt:`.
-- `cap.py` **always resets the board**, so it cannot observe a scheduled event
-  such as a daily sync without restarting the schedule. Close the Arduino IDE's
-  Serial Monitor first, since it holds the port exclusively.
+- `cap.py` **resets the board by default**; pass `--no-reset` (`-n`) to attach
+  passively when observing a scheduled event such as a daily sync. Close the
+  Arduino IDE's Serial Monitor first, since it holds the port exclusively.
 - When a device logs something it cannot distinguish (for example, "could not
   join network" out of range versus bad credentials), say so rather than
   guessing.

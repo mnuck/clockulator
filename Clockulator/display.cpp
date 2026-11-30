@@ -5,6 +5,13 @@
 #include <stdio.h>
 #include <string.h>
 
+#if !defined(USE_FSPI_PORT)
+#error "TFT_eSPI must be built with USE_FSPI_PORT on ESP32-S3 (use tools/flash.sh or tools/check.sh)"
+#endif
+#if (TFT_MISO != -1)
+#error "TFT_eSPI_ESP32_S3.h aliased TFT_MISO onto TFT_MOSI, which hangs SPI on ESP32-S3 core 3.x: drop CONFIG_IDF_TARGET_ESP32S3 from the TFT_MISO == -1 block in Processors/TFT_eSPI_ESP32_S3.h"
+#endif
+
 // Font 8 is 75px tall: digits 55px, colon 29px. "12:34" in one drawString is
 // 249px, which overflows the 240px panel by 9px. So HH and MM are drawn as two
 // strings with a gap and the colon is painted by hand -- ~236px, and it uses the

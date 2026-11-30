@@ -92,7 +92,9 @@ about 1.1 MB, and the default scheme's app slot is only about 1.3 MB.
 
     tools/flash.sh home       # build and upload the home build
     tools/flash.sh company    # ...or the company build (needs wifi_config.h)
+    tools/check.sh            # run host tests and verify both firmware builds
     tools/cap.py 20           # reset the board and capture 20s of output from boot
+    tools/cap.py -n 60        # capture 60s without resetting the board
 
 Both find `arduino-cli` (including the copy bundled inside Arduino IDE 2.x) and
 the board's serial port by themselves; pass a port or set `CLOCKULATOR_PORT` to
@@ -104,8 +106,9 @@ build flags yourself.
 
 ### Notes for this hardware
 
-The sensor and display constants in `gestures.cpp` were measured on the device
-rather than taken from datasheets, and two of them are worth knowing about:
+The sensor and display constants in `gesture_engine.cpp` and `display.cpp` were
+measured on the device rather than taken from datasheets, and two of them are
+worth knowing about:
 
 - **Thresholds are multiples of measured gravity, never absolute g.** The
   QMI8658 does not reliably honour the accelerometer range it is configured
@@ -117,8 +120,9 @@ rather than taken from datasheets, and two of them are worth knowing about:
   flat tap registers on Z. Tapping the side *in situ*, without lifting the
   device, is too weak to separate from handling noise.
 
-TFT_eSPI needs two fixes for the ESP32-S3 that live in the library, not here:
-`USE_FSPI_PORT` in `User_Setup.h`, and dropping the S3 from the MISO-to-MOSI
-aliasing block in `Processors/TFT_eSPI_ESP32_S3.h`. Without the first,
-`tft.begin()` crashes with StoreProhibited; without the second, it hangs for
-ever on the SPI busy flag.
+TFT_eSPI's panel pinout, `USE_FSPI_PORT` (without which `tft.begin()` crashes
+with StoreProhibited), and `TFT_MISO -1` live in `Clockulator/tft_setup.h` and
+are injected by `flash.sh` and `check.sh`. One fix still lives in the library:
+drop `CONFIG_IDF_TARGET_ESP32S3` from the MISO-to-MOSI aliasing block in
+`Processors/TFT_eSPI_ESP32_S3.h`, or `tft.begin()` hangs on the SPI busy flag
+(`display.cpp` refuses to compile if `TFT_MISO` was aliased).

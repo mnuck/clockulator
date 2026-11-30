@@ -2,8 +2,8 @@
 # Build and upload Clockulator to the ESP32-S3-LCD-1.3.
 #
 # Board settings live in Clockulator/sketch.yaml, so arduino-cli picks them up
-# on its own. This script chooses the build mode and locates arduino-cli and the
-# serial port.
+# on its own. This script chooses the build mode, injects Clockulator/tft_setup.h,
+# and locates arduino-cli and the serial port.
 #
 # Usage: tools/flash.sh home|company [port]     (or set CLOCKULATOR_PORT)
 #
@@ -24,6 +24,7 @@ mode="$1"
 
 here="$(cd "$(dirname "$0")" && pwd)"
 sketch="$here/../Clockulator"
+tft_setup="$sketch/tft_setup.h"
 
 cli="$(command -v arduino-cli || true)"
 if [[ -z "$cli" ]]; then
@@ -53,9 +54,11 @@ fi
 
 echo "mode: $mode   port: $port"
 # compiler.cpp.extra_flags is the platform's hook for user flags and is empty by
-# default; the mode macros are only used in C++. Two other properties must not be
-# overridden: build.defines, where the PSRAM=opi board option puts
-# -DBOARD_HAS_PSRAM (without it a fresh core is built with no PSRAM support), and
-# build.extra_flags, which the ESP32 platform uses for -DESP32 and the core debug
-# level.
-"$cli" compile --build-property "compiler.cpp.extra_flags=$define" --upload -p "$port" "$sketch"
+# default; both the mode macro and TFT_eSPI's setup header apply to C++ units.
+# Two other properties must not be overridden: build.defines, where PSRAM=opi
+# puts -DBOARD_HAS_PSRAM, and build.extra_flags, which the ESP32 platform uses
+# for -DESP32 and the core debug level.
+"$cli" compile \
+  --build-path "$sketch/build/$mode" \
+  --build-property "compiler.cpp.extra_flags=$define -include \"$tft_setup\"" \
+  --upload -p "$port" "$sketch"

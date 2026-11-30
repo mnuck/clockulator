@@ -159,12 +159,20 @@ void netPoll(const char *posixTz) {
   bool isConnected = (WiFi.status() == WL_CONNECTED);
   if (isConnected != wifiWasConnected) {
     wifiWasConnected = isConnected;
-    if (isConnected) Serial.printf("wifi: [%lu ms] connected, ip %s\n", (unsigned long)nowMs, WiFi.localIP().toString().c_str());
-    else             Serial.printf("wifi: [%lu ms] connection lost (status=%d)\n", (unsigned long)nowMs, (int)WiFi.status());
+    if (isConnected) {
+      Serial.printf("wifi: [%lu ms] connected, ip %s\n", (unsigned long)nowMs, WiFi.localIP().toString().c_str());
+    } else {
+      // Give the ESP32 stack's own auto-reconnect a full retry window before
+      // forcing a disconnect/begin cycle.
+      lastWifiAttemptMs = nowMs;
+      Serial.printf("wifi: [%lu ms] connection lost (status=%d)\n", (unsigned long)nowMs, (int)WiFi.status());
+    }
   }
   if (!isConnected && nowMs - lastWifiAttemptMs > WIFI_RETRY_MS) {
     Serial.println("wifi: retrying");
-    WiFi.disconnect();
+    // Wait for disconnect to finish so STA.connect() inside WiFi.begin() does
+    // not see a stale connected bit (e.g. after LOST_IP) and skip reconnecting.
+    WiFi.disconnect(false, false, 1000);
     startWifi();
   }
 }

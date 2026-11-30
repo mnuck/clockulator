@@ -61,6 +61,8 @@ static TapKind pendingTap = TAP_NONE;
 static uint32_t lastTapMs = 0;
 static uint32_t relearnNeutralAt = 0;
 static uint32_t faceDownSince = 0;
+static bool faceDownLatched = false;
+static bool reseedEma = false;
 
 bool gesturesReady() { return ready; }
 float tiltDeg() { return curTilt; }
@@ -81,6 +83,7 @@ static void captureNeutral() {
   gMag = (m > 0.05f) ? m : 1.0f;
   neutralAngle = atan2f(gx0, gz0);
   fax = gx0; fay = gy0; faz = gz0;
+  reseedEma = false;
   haveNeutral = true;
 }
 
@@ -164,9 +167,14 @@ void gesturesPoll() {
   }
 
   // --- tilt --------------------------------------------------------------
-  fax += (ax - fax) * ACCEL_EMA;
-  fay += (ay - fay) * ACCEL_EMA;
-  faz += (az - faz) * ACCEL_EMA;
+  if (reseedEma) {
+    fax = ax; fay = ay; faz = az;
+    reseedEma = false;
+  } else {
+    fax += (ax - fax) * ACCEL_EMA;
+    fay += (ay - fay) * ACCEL_EMA;
+    faz += (az - faz) * ACCEL_EMA;
+  }
   if (!haveNeutral) return;
 
   float a = atan2f(fax, faz) - neutralAngle;
@@ -188,12 +196,25 @@ void gesturesPoll() {
 
   float m = sqrtf(fax*fax + fay*fay + faz*faz);
   bool down = (m > 0.05f) && (faz / m < -0.5f);
-  if (down) { if (!faceDownSince) faceDownSince = millis(); }
-  else faceDownSince = 0;
+  if (down) {
+    if (!faceDownLatched && !faceDownSince) faceDownSince = millis();
+  } else {
+    faceDownSince = 0;
+    faceDownLatched = false;
+  }
 }
 
 uint32_t faceDownHeldMs() {
   return faceDownSince ? (millis() - faceDownSince) : 0;
+}
+
+void gesturesResetFaceDown() {
+  faceDownSince = 0;
+  faceDownLatched = true;
+  reseedEma = true;
+  tiltActive = false;
+  curTilt = 0.0f;
+  pendingTap = TAP_NONE;
 }
 
 float gravityZRatio() {

@@ -39,6 +39,11 @@ float gravityZRatio();
 // How long the device has been continuously face-down, in ms (0 if it is not).
 uint32_t faceDownHeldMs();
 
+// Clears the face-down hold timer, reseeds the accelerometer filter on the next
+// sample, and latches until the device is turned upright. Call after a modal
+// block (such as the setup portal) so returning from it cannot re-trigger.
+void gesturesResetFaceDown();
+
 // Returns the pending tap and clears it.
 TapKind takeTap();
 

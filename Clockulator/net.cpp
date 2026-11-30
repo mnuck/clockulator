@@ -109,6 +109,7 @@ static void enterConfigPortal() {
 
   lastWifiAttemptMs = millis();
   wifiWasConnected = (WiFi.status() == WL_CONNECTED);
+  gesturesResetFaceDown();
   displayForceRedraw();
 }
 
@@ -139,6 +140,7 @@ void netBegin(const char *posixTz) {
   // down the connection that was just established.
   lastWifiAttemptMs = millis();
   wifiWasConnected = (WiFi.status() == WL_CONNECTED);
+  if (forcePortal) gesturesResetFaceDown();
   displayForceRedraw();
 
   sntp_set_sync_interval(SYNC_INTERVAL_MS);

@@ -328,9 +328,10 @@ void netBegin(const char *posixTz) {
   //    home to the office.
   //  - WiFi.disconnect(false, true) refuses to erase until the station's
   //    "started" event has arrived, which is just after WiFi.mode() returns, so
-  //    called here it silently erases nothing.
-  // Setting the config needs WiFi initialised but not started, and leaves the
-  // mode alone. Wait for STA_START before tearing WiFi back down below: bare
+  //    straight after a bare WiFi.mode() it silently erases nothing.
+  // Setting the config directly has neither problem, and leaves the mode alone.
+  //
+  // Wait for STA_START before tearing WiFi back down below: bare
   // WiFi.mode(WIFI_STA) returns before sys_evt runs wifi_start(), so an
   // immediate WiFi.mode(WIFI_OFF) races with esp_wifi_internal_reg_rxcb()
   // ("netstack cb reg failed with 12308", ESP_ERR_WIFI_STOP_STATE) and with

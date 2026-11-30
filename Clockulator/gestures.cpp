@@ -45,6 +45,12 @@ static const uint32_t TAP_FOLLOW_MS = 60;   // track the impact to find its true
 // So the dominant axis names the gesture and the sign of X names the side.
 
 static const uint32_t NEUTRAL_SETTLE_MS = 600;
+
+// az/|a| needed to take the current orientation as level. Resting reads about
+// 0.95. The wait for an upright device and the capture itself share this: when
+// the wait accepted less than the capture, a device left in between retried a
+// blocking capture for ever.
+static const float UPRIGHT_MIN = 0.70f;
 static const float ACCEL_EMA = 0.15f;   // ~100ms smoothing at ~370Hz polling
 
 static SensorQMI8658 QMI;
@@ -59,8 +65,9 @@ static float curTilt = 0.0f;
 static bool tiltActive = false;
 static TapKind pendingTap = TAP_NONE;
 static uint32_t lastTapMs = 0;
-static bool relearnPending = false;
-static uint32_t relearnSince = 0;
+static bool settling = false;         // after a desk tap: tilt reads zero
+static uint32_t settleSince = 0;
+static bool relearnPending = false;   // re-learn level when settling ends
 static uint32_t uprightSince = 0;
 static bool uprightTracking = false;
 static bool faceDownActive = false;
@@ -91,14 +98,24 @@ static bool captureNeutral() {
       n++;
     }
   }
-  if (n < 10 || sm <= 0.0f) return false;
+  if (n < 10 || sm <= 0.0f) {
+    Serial.printf("gestures: level not learned, n=%d\n", n);
+    return false;
+  }
   float ax0 = sx / n, ay0 = sy / n, az0 = sz / n;
   float meanM = sm / n;
   float m = sqrtf(ax0*ax0 + ay0*ay0 + az0*az0);
   if (m <= 0.05f) return false;
-  if (az0 / m < 0.70f) return false;                // must be upright (~45 deg)
-  if (m / meanM < 0.97f) return false;              // rotated during capture
-  if ((maxM - minM) / meanM > 0.25f) return false;  // moving or vibrating
+  float upright = az0 / m;                   // must be upright (~45 deg)
+  float steady  = m / meanM;                 // falls if rotated during capture
+  float spread  = (maxM - minM) / meanM;     // rises if moving or vibrating
+  // The last two limits are not from a calibration capture. Log what was
+  // measured on a rejection, so they can be retuned from the device.
+  if (upright < UPRIGHT_MIN || steady < 0.97f || spread > 0.25f) {
+    Serial.printf("gestures: level not learned, upright %.2f steady %.3f spread %.2f\n",
+                  upright, steady, spread);
+    return false;
+  }
   gx0 = ax0; gy0 = ay0; gz0 = az0;
   gMag = m;
   neutralAngle = atan2f(gx0, gz0);
@@ -176,27 +193,36 @@ void gesturesPoll() {
     lastTapMs = millis();
     pendingTap = kind;
     // A flat desk tap means the device is sitting where it belongs, so re-learn
-    // level once the impact settles, and clear any pre-tap tilt/EMA so the
-    // reset to real time is not immediately undone by decaying tilt samples.
+    // level once the impact settles. Tilt reads zero until then, so the reset
+    // to real time is not undone by decaying pre-tap tilt or by the case still
+    // ringing. The filter keeps running, so both are gone when settling ends.
     // An edge strike happens in the hand, so the orientation then is
     // meaningless -- cancel any pending re-learn too.
     if (kind == TAP_DESK) {
       relearnPending = true;
-      relearnSince = lastTapMs;
+      settling = true;
       tiltActive = false;
       curTilt = 0.0f;
-      reseedEma = true;
     } else {
       relearnPending = false;
     }
+    settleSince = lastTapMs;   // only matters while settling
     return;
   }
 
-  if (relearnPending && now - relearnSince >= NEUTRAL_SETTLE_MS) {
-    relearnPending = false;
-    captureNeutral();
-    curTilt = 0.0f;
-    return;
+  if (settling && now - settleSince >= NEUTRAL_SETTLE_MS) {
+    settling = false;
+    if (relearnPending) {
+      relearnPending = false;
+      // Do not retry a rejected capture: the device has probably been picked up,
+      // and a later one could take a hand-held tilt as level. Settle once more,
+      // since the filter did not run during the capture.
+      if (!captureNeutral()) {
+        settling = true;
+        settleSince = millis();
+      }
+      return;
+    }
   }
 
   // --- tilt --------------------------------------------------------------
@@ -224,7 +250,7 @@ void gesturesPoll() {
   if (!haveNeutral) {
     // Booted face-down (or otherwise non-upright): capture neutral once placed
     // upright and settled.
-    if (m > 0.05f && faz / m > 0.5f) {
+    if (m > 0.05f && faz / m >= UPRIGHT_MIN) {
       if (!uprightTracking) {
         uprightTracking = true;
         uprightSince = now;
@@ -237,6 +263,8 @@ void gesturesPoll() {
     }
     return;
   }
+
+  if (settling) return;   // tilt was zeroed by the tap
 
   // Pitching toward vertical in the Y-Z plane shrinks the X-Z projection into
   // noise, making atan2f(fax, faz) swing wildly. Suppress tilt when less than

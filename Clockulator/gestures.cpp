@@ -17,11 +17,9 @@ static void serialLog(const char *line) {
   Serial.println(line);
 }
 
-bool gesturesReady() { return ready; }
 float tiltDeg() { return engine.tiltDeg(); }
 bool tiltVoided() { return engine.tiltVoided(); }
 uint32_t faceDownHeldMs() { return engine.faceDownHeldMs(millis()); }
-float gravityZRatio() { return engine.gravityZRatio(); }
 TapKind takeTap() { return engine.takeTap(); }
 
 bool screenFacingDown() {

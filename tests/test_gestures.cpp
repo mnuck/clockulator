@@ -422,6 +422,32 @@ void test_dt_aware_ema_across_spi_frame_gaps() {
   CHECK_EQ(jittery.dial.offsetSeconds(), 60);
 }
 
+// 10. Offset clamp (+-7 days) and propped-tilt hold timeout (stops advancing at
+// 30s and auto-resets 10s later if left leaning on an uneven surface).
+void test_offset_clamp_and_propped_hold_timeout() {
+  SimRig rig;
+  rig.setTiltDeg(0.0f);
+  CHECK(rig.bootCalibrate());
+
+  // Hold deep forward tilt (+65 deg): reaches +7 days (604,800s = 168h) well
+  // before 30s and clamps cleanly without overflowing.
+  rig.sweepTilt(0.0f, 65.0f, 80);
+  rig.runMs(25000);
+  CHECK_EQ(rig.dial.offsetSeconds(), 7 * 86400);
+
+  // Leave propped at +65 deg past 30s MAX_HOLD_MS + 10s IDLE_RESET_MS:
+  // stepping stops at 30s and idle reset returns offset to 0!
+  rig.runMs(16000);
+  CHECK_EQ(rig.dial.offsetSeconds(), 0);
+
+  // Bringing back to level and tilting again works normally.
+  rig.sweepTilt(65.0f, 0.0f, 80);
+  rig.runMs(100);
+  rig.sweepTilt(0.0f, -30.0f, 80);
+  rig.runMs(50);
+  CHECK_EQ(rig.dial.offsetSeconds(), -60);
+}
+
 struct TraceResult {
   int32_t finalOffsetSec = 0;
   int zoneDeltaSum = 0;
@@ -540,6 +566,7 @@ int main(int argc, char **argv) {
   test_boot_facedown_auto_stall_and_recalibration();
   test_millis_rollover_49_days();
   test_dt_aware_ema_across_spi_frame_gaps();
+  test_offset_clamp_and_propped_hold_timeout();
   if (!traceFiles.empty()) {
     test_csv_traces(traceFiles);
   }
@@ -548,6 +575,6 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "%d test failure(s)\n", failures);
     return 1;
   }
-  std::printf("OK: 9 unit suites + %zu trace fixture(s) passed\n", traceFiles.size());
+  std::printf("OK: 10 unit suites + %zu trace fixture(s) passed\n", traceFiles.size());
   return 0;
 }

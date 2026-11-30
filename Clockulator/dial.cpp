@@ -13,9 +13,11 @@ static const float REPEAT_ACCEL_S      = 2.5f;    // seconds of holding to reach
 static const uint32_t GEAR_PASSTHROUGH_MS = 300;  // undo the single minute step if climbing straight into hours
 static const uint32_t GESTURE_END_MS      = 200;  // matches TILT_REARM_MS: level gap before a gesture is over
 static const uint32_t IDLE_RESET_MS       = 10000;
+static const uint32_t MAX_HOLD_MS         = 30000; // stop advancing if left propped at a tilt
 
-static const int32_t STEP_MINUTE = 60;
-static const int32_t STEP_HOUR   = 3600;
+static const int32_t STEP_MINUTE    = 60;
+static const int32_t STEP_HOUR      = 3600;
+static const int32_t MAX_OFFSET_SEC = 7 * 86400;   // +-7 days covers multi-day & DST lookahead without overflow
 
 void DialController::logf(const char *fmt, ...) const {
   if (!logFn_) return;
@@ -131,20 +133,27 @@ DialStepResult DialController::update(uint32_t nowMs, TapKind tap, float tilt, b
   }
 
   if (activeGear_ != GEAR_NONE) {
-    if (!gearChanged && dt > 0.0f && dt < 0.5f) {
-      float held = (nowMs - holdStartMs_) / 1000.0f;
-      float ramp = held / REPEAT_ACCEL_S;
-      if (ramp > 1.0f) ramp = 1.0f;
-      float hz = REPEAT_MIN_HZ + (REPEAT_MAX_HZ - REPEAT_MIN_HZ) * ramp;
-      stepPhase_ += hz * dt;
+    uint32_t heldMs = nowMs - holdStartMs_;
+    if (heldMs <= MAX_HOLD_MS) {
+      if (!gearChanged && dt > 0.0f && dt < 0.5f) {
+        float ramp = (heldMs / 1000.0f) / REPEAT_ACCEL_S;
+        if (ramp > 1.0f) ramp = 1.0f;
+        float hz = REPEAT_MIN_HZ + (REPEAT_MAX_HZ - REPEAT_MIN_HZ) * ramp;
+        stepPhase_ += hz * dt;
+      }
+      int32_t unit = (activeGear_ == GEAR_HOURS) ? STEP_HOUR : STEP_MINUTE;
+      while (stepPhase_ >= 1.0f) {
+        stepPhase_ -= 1.0f;
+        int32_t next = offsetSec_ + activeSign_ * unit;
+        if (next >  MAX_OFFSET_SEC) next =  MAX_OFFSET_SEC;
+        if (next < -MAX_OFFSET_SEC) next = -MAX_OFFSET_SEC;
+        offsetSec_ = next;
+        if (!gearChanged) passThroughMin_ = false;
+      }
+      lastTouchMs_ = nowMs;
+    } else {
+      stepPhase_ = 0.0f;
     }
-    int32_t unit = (activeGear_ == GEAR_HOURS) ? STEP_HOUR : STEP_MINUTE;
-    while (stepPhase_ >= 1.0f) {
-      stepPhase_ -= 1.0f;
-      offsetSec_ += activeSign_ * unit;
-      if (!gearChanged) passThroughMin_ = false;
-    }
-    lastTouchMs_ = nowMs;
   }
 
   if (offsetSec_ != 0 && nowMs - lastTouchMs_ > IDLE_RESET_MS) {

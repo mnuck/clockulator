@@ -1,54 +1,67 @@
 #include "display.h"
+
 #include <TFT_eSPI.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
 
 // Font 8 is 75px tall: digits 55px, colon 29px. "12:34" in one drawString is
 // 249px, which overflows the 240px panel by 9px. So HH and MM are drawn as two
 // strings with a gap and the colon is painted by hand -- ~236px, and it uses the
 // panel far better than the 48px Font 7 would.
-#define BIG_FONT     8
-#define DIGIT_W      55
-#define PAIR_W       (2 * DIGIT_W)
-#define GAP_W        16
-#define CLOCK_W      (2 * PAIR_W + GAP_W)
-#define CLOCK_X      ((240 - CLOCK_W) / 2)
-#define BIG_H        75
+static constexpr int BIG_FONT    = 8;
+static constexpr int DIGIT_W     = 55;
+static constexpr int PAIR_W      = 2 * DIGIT_W;
+static constexpr int GAP_W       = 16;
+static constexpr int CLOCK_W     = 2 * PAIR_W + GAP_W;
+static constexpr int CLOCK_X     = (240 - CLOCK_W) / 2;
+static constexpr int BIG_H       = 75;
 
-#define UTC_LABEL_Y  6
-#define UTC_Y        26
-#define RULE_Y       118
-#define LOC_LABEL_Y  126
-#define LOC_Y        146
+static constexpr int UTC_LABEL_Y = 6;
+static constexpr int UTC_Y       = 26;
+static constexpr int RULE_Y      = 118;
+static constexpr int LOC_LABEL_Y = 126;
+static constexpr int LOC_Y       = 146;
 
 // This unit is viewed through a prism, which mirrors the panel top-to-bottom.
 // Rotation 4 is the vendor's mirrored mode (TFT_MAD_MY), the same one their
 // AstronautClock_Prism example uses; rotation 0 is correct for a bare panel.
-#define PRISM        1
-#define ROTATION     (PRISM ? 4 : 0)
+static constexpr bool PRISM      = true;
+static constexpr uint8_t ROTATION = PRISM ? 4 : 0;
 
-#define COL_BG       TFT_BLACK
-#define COL_TIME     TFT_WHITE
+static constexpr uint16_t COL_BG    = TFT_BLACK;
+static constexpr uint16_t COL_TIME  = TFT_WHITE;
+static constexpr uint16_t COL_LABEL = 0x8410;   // mid grey
+static constexpr uint16_t COL_RULE  = 0x2965;   // dim slate
 
 // Shimmer: each digit is drawn at its own phase of a slow hue drift, so a wave
 // travels across the clock rather than the whole thing changing together.
 // Saturation is deliberately tiny -- these are white with a tint, not colours.
-#define SHIMMER_SAT      0.13f   // 0 = plain white. Past ~0.25 it stops reading as white.
+static constexpr float SHIMMER_SAT      = 0.13f;   // 0 = plain white; past ~0.25 stops reading as white
 // Seconds for a full hue cycle (2 hours). Driven by time of day, so the same
 // tint comes round at the same clock time each day. Prefer values that divide
 // 86400 evenly (7200, 14400, 43200) or the hue jumps at midnight.
-#define SHIMMER_PERIOD_S 7200.0f
-#define SHIMMER_SPREAD   0.055f  // phase step per digit; larger = tighter wave
+static constexpr float SHIMMER_PERIOD_S = 7200.0f;
+static constexpr float SHIMMER_SPREAD   = 0.055f;  // phase step per digit; larger = tighter wave
 // At an hours-long period the tint moves imperceptibly per second, so there is
 // no reason to redraw fast. 1fps keeps the ~23ms blocking push down to ~2% duty.
 // A change to the displayed time still repaints immediately, bypassing this.
-#define SHIMMER_FRAME_MS 1000
-#define COL_LABEL    0x8410   // mid grey
-#define COL_RULE     0x2965   // dim slate
+static constexpr uint32_t SHIMMER_FRAME_MS = 1000;
+
+struct ClockFrameState {
+  bool valid = false;
+  int utcH = -2;
+  int utcM = -2;
+  int locH = -2;
+  int locM = -2;
+  char label[32] = "";
+};
 
 static TFT_eSPI tft = TFT_eSPI(240, 240);
 static TFT_eSprite frame = TFT_eSprite(&tft);
 static bool spriteOk = false;
 
-static char lastKey[64] = "";
+static ClockFrameState lastFrame;
 static uint32_t lastFrameMs = 0;
 
 // Low-saturation HSV -> RGB565. At small s this rides just off white.
@@ -86,8 +99,6 @@ void displayBegin() {
   }
 }
 
-void displayForceRedraw() { lastKey[0] = '\0'; }
-
 void displayMessage(const char *l1, const char *l2, const char *l3) {
   TFT_eSPI &g = spriteOk ? (TFT_eSPI &)frame : tft;
   g.fillRect(0, 0, 240, 240, COL_BG);
@@ -99,7 +110,7 @@ void displayMessage(const char *l1, const char *l2, const char *l3) {
   g.setTextColor(COL_TIME, COL_BG);
   if (l3) g.drawString(l3, 120, 136, 4);
   if (spriteOk) frame.pushSprite(0, 0);
-  displayForceRedraw();   // so the clock repaints when we go back to it
+  lastFrame.valid = false;   // repaint immediately when returning to the clock
 }
 
 // TFT_eSprite derives from TFT_eSPI, so this serves both the sprite and the
@@ -147,16 +158,24 @@ static void paint(TFT_eSPI &g, int utcH, int utcM, int locH, int locM, const cha
 
 void displayClocks(int utcH, int utcM, int locH, int locM, const char *locLabel,
                    uint32_t phaseSeconds) {
-  char key[64];
-  snprintf(key, sizeof key, "%d:%d|%d:%d|%s", utcH, utcM, locH, locM, locLabel ? locLabel : "");
+  const char *lbl = locLabel ? locLabel : "";
   uint32_t now = millis();
-  bool changed = (strcmp(key, lastKey) != 0);
+  bool changed = !lastFrame.valid ||
+                 utcH != lastFrame.utcH || utcM != lastFrame.utcM ||
+                 locH != lastFrame.locH || locM != lastFrame.locM ||
+                 strcmp(lbl, lastFrame.label) != 0;
+
   // Redraw on a change, or on the shimmer's frame tick. Without shimmer this
   // would only repaint once a minute.
   if (!changed && now - lastFrameMs < SHIMMER_FRAME_MS) return;
 
-  strncpy(lastKey, key, sizeof lastKey - 1);
-  lastKey[sizeof lastKey - 1] = '\0';
+  lastFrame.valid = true;
+  lastFrame.utcH = utcH;
+  lastFrame.utcM = utcM;
+  lastFrame.locH = locH;
+  lastFrame.locM = locM;
+  strncpy(lastFrame.label, lbl, sizeof lastFrame.label - 1);
+  lastFrame.label[sizeof lastFrame.label - 1] = '\0';
   lastFrameMs = now;
 
   float phase = phaseSeconds / SHIMMER_PERIOD_S;

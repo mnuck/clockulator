@@ -17,6 +17,4 @@ void displayClocks(int utcH, int utcM, int locH, int locM, const char *locLabel,
 // Three centred lines, for setup/status screens.
 void displayMessage(const char *l1, const char *l2, const char *l3);
 
-void displayForceRedraw();
-
 #endif

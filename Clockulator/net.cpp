@@ -7,10 +7,9 @@
 #include <esp_sntp.h>
 #include <esp_timer.h>
 #include <esp_wifi.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/portmacro.h>
 #include <time.h>
-
-#include "display.h"
-#include "gestures.h"
 
 // Exactly one mode, supplied by tools/flash.sh. Refusing to build otherwise
 // means a build can never fall silently into the wrong network behaviour.
@@ -21,10 +20,14 @@
 static const char *NTP_SERVER = "pool.ntp.org";
 
 // ---------------------------------------------------------------------------
-// Shared: starting SNTP, and logging each sync
+// Shared: starting SNTP, handing sync timestamps to loop(), and logging drift
 // ---------------------------------------------------------------------------
 
-static volatile bool syncedFlag = false;   // set from the SNTP task
+static portMUX_TYPE syncMux = portMUX_INITIALIZER_UNLOCKED;
+static bool syncPending = false;
+static int64_t pendingSyncTimerUs = 0;
+static int64_t pendingSyncEpochUs = 0;
+
 static int64_t lastSyncTimerUs = 0;
 static int64_t lastSyncEpochUs = 0;
 
@@ -32,12 +35,36 @@ static int64_t lastSyncEpochUs = 0;
 // the home build's one-minute interval it is noise, so it is not reported.
 static const int64_t DRIFT_MIN_SPAN_US = 10LL * 60 * 1000000;
 
+// Runs on LwIP's tcpip_thread: capture the crystal timestamp immediately and
+// hand off to loop() so formatting and Serial writes stay on one task.
 static void onTimeSync(struct timeval *tv) {
   int64_t timerUs = esp_timer_get_time();
   int64_t epochUs = (int64_t)tv->tv_sec * 1000000LL + tv->tv_usec;
 
+  portENTER_CRITICAL(&syncMux);
+  pendingSyncTimerUs = timerUs;
+  pendingSyncEpochUs = epochUs;
+  syncPending = true;
+  portEXIT_CRITICAL(&syncMux);
+}
+
+static bool consumeTimeSync() {
+  int64_t timerUs = 0;
+  int64_t epochUs = 0;
+  bool got = false;
+
+  portENTER_CRITICAL(&syncMux);
+  if (syncPending) {
+    timerUs = pendingSyncTimerUs;
+    epochUs = pendingSyncEpochUs;
+    syncPending = false;
+    got = true;
+  }
+  portEXIT_CRITICAL(&syncMux);
+  if (!got) return false;
+
   struct tm utc;
-  time_t t = tv->tv_sec;
+  time_t t = (time_t)(epochUs / 1000000LL);
   gmtime_r(&t, &utc);
   char stamp[32];
   strftime(stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S", &utc);
@@ -56,12 +83,15 @@ static void onTimeSync(struct timeval *tv) {
 
   lastSyncTimerUs = timerUs;
   lastSyncEpochUs = epochUs;
-  syncedFlag = true;
+  return true;
 }
 
 // configTzTime() resets TZ as a side effect, so it is always given the zone that
 // is currently selected rather than a fixed one.
 static void startSntp(const char *posixTz) {
+  portENTER_CRITICAL(&syncMux);
+  syncPending = false;
+  portEXIT_CRITICAL(&syncMux);
   sntp_set_time_sync_notification_cb(onTimeSync);
   configTzTime(posixTz, NTP_SERVER);
 }
@@ -72,6 +102,8 @@ static void startSntp(const char *posixTz) {
 // ---------------------------------------------------------------------------
 
 #include <WiFiManager.h>
+#include "display.h"
+#include "gestures.h"
 
 // Credentials come from WiFiManager's captive portal and live in NVS. The portal
 // opens by itself when nothing is saved. To re-run it deliberately, hold the
@@ -96,6 +128,7 @@ static uint32_t disconnectStartMs = 0;
 
 // Shown while the portal is up, so the screen is not just a blank clock.
 static void onPortalStart(WiFiManager *wm) {
+  (void)wm;
   Serial.printf("wifi: config portal up, join '%s' then browse to %s\n",
                 AP_NAME, WiFi.softAPIP().toString().c_str());
   displayMessage("SETUP", "join wifi network", AP_NAME);
@@ -115,7 +148,6 @@ static void enterConfigPortal() {
   lastWifiAttemptMs = millis();
   wifiWasConnected = (WiFi.status() == WL_CONNECTED);
   wifiDisconnecting = false;
-  displayForceRedraw();
 }
 
 static void startWifi() {
@@ -146,7 +178,6 @@ void netBegin(const char *posixTz) {
   lastWifiAttemptMs = millis();
   wifiWasConnected = (WiFi.status() == WL_CONNECTED);
   wifiDisconnecting = false;
-  displayForceRedraw();
 
   sntp_set_sync_interval(SYNC_INTERVAL_MS);
   startSntp(posixTz);
@@ -154,6 +185,7 @@ void netBegin(const char *posixTz) {
 
 void netPoll(const char *posixTz) {
   (void)posixTz;   // SNTP keeps running here, so TZ is never reset after boot
+  (void)consumeTimeSync();
   uint32_t nowMs = millis();
 
   if (faceDownHeldMs() > FACE_DOWN_HOLD_MS) {
@@ -409,7 +441,6 @@ void netPoll(const char *posixTz) {
     case PHASE_CONNECTING:
       if (WiFi.isConnected()) {
         Serial.printf("wifi: connected, ip %s\n", WiFi.localIP().toString().c_str());
-        syncedFlag = false;
         startSntp(posixTz);
         phase = PHASE_SYNCING;
         phaseStartMs = now;
@@ -419,7 +450,7 @@ void netPoll(const char *posixTz) {
       break;
 
     case PHASE_SYNCING:
-      if (syncedFlag) {
+      if (consumeTimeSync()) {
         radioOff();
         recordSynced();
         retryMs = RETRY_MIN_MS;

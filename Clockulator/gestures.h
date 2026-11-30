@@ -16,7 +16,6 @@
 
 bool  gesturesBegin();   // false if the IMU never answered
 void  gesturesPoll();    // call from loop() as often as possible; never blocks
-bool  gesturesReady();
 
 // Signed tilt in degrees from the neutral (resting) orientation.
 // Positive = tilted "forward". Zero inside the deadband, and zero while the
@@ -31,9 +30,6 @@ bool tiltVoided();
 // Used at boot as the "held button" this hardware does not have, to force the
 // WiFi config portal without a second blocking I2C wait.
 bool screenFacingDown();
-
-// Live az/|a|: +1 face-up, -1 face-down.
-float gravityZRatio();
 
 // How long the device has been continuously face-down, in ms (0 if it is not,
 // or after a modal stall until turned upright again).

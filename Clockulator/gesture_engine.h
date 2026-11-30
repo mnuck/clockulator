@@ -55,7 +55,6 @@ public:
   bool calibrated() const { return haveCalibration_; }
 
   uint32_t faceDownHeldMs(uint32_t nowMs) const;
-  float gravityZRatio() const;
 
   TapKind takeTap();
 

@@ -346,11 +346,6 @@ uint32_t GestureEngine::faceDownHeldMs(uint32_t nowMs) const {
   return nowMs - faceDownSince_;
 }
 
-float GestureEngine::gravityZRatio() const {
-  float m = sqrtf(fax_*fax_ + fay_*fay_ + faz_*faz_);
-  return (m > 0.05f) ? faz_ / m : 0.0f;
-}
-
 TapKind GestureEngine::takeTap() {
   TapKind t = pendingTap_;
   pendingTap_ = TAP_NONE;

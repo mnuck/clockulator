@@ -70,20 +70,33 @@ bool gesturesReady() { return ready; }
 float tiltDeg() { return curTilt; }
 
 // Average gravity while the device sits still, and take that as level. Also
-// records |g|, which every threshold is scaled against. Rejects non-upright
-// orientations (e.g. booted face-down to force the setup portal).
+// records |g|, which every threshold is scaled against. All checks are
+// dimensionless ratios so they stay immune to the QMI8658's range quirk.
+// Rejects non-upright or moving captures so boot handling, face-down boot, or
+// picking the device up right after a desk tap cannot corrupt neutral or |g|.
 static bool captureNeutral() {
-  float sx = 0, sy = 0, sz = 0;
+  float sx = 0, sy = 0, sz = 0, sm = 0;
+  float minM = 1e9f, maxM = 0.0f;
   int n = 0;
   uint32_t until = millis() + 400;
   while (millis() < until) {
     float ax, ay, az;
-    if (QMI.getDataReady() && QMI.getAccelerometer(ax, ay, az)) { sx += ax; sy += ay; sz += az; n++; }
+    if (QMI.getDataReady() && QMI.getAccelerometer(ax, ay, az)) {
+      float m = sqrtf(ax*ax + ay*ay + az*az);
+      sx += ax; sy += ay; sz += az; sm += m;
+      if (m < minM) minM = m;
+      if (m > maxM) maxM = m;
+      n++;
+    }
   }
-  if (!n) return false;
+  if (n < 10 || sm <= 0.0f) return false;
   float ax0 = sx / n, ay0 = sy / n, az0 = sz / n;
+  float meanM = sm / n;
   float m = sqrtf(ax0*ax0 + ay0*ay0 + az0*az0);
-  if (m <= 0.05f || az0 / m < 0.5f) return false;
+  if (m <= 0.05f) return false;
+  if (az0 / m < 0.70f) return false;                // must be upright (~45 deg)
+  if (m / meanM < 0.97f) return false;              // rotated during capture
+  if ((maxM - minM) / meanM > 0.25f) return false;  // moving or vibrating
   gx0 = ax0; gy0 = ay0; gz0 = az0;
   gMag = m;
   neutralAngle = atan2f(gx0, gz0);
@@ -160,8 +173,9 @@ void gesturesPoll() {
     pendingTap = kind;
     // A flat desk tap means the device is sitting where it belongs, so re-learn
     // level once the impact settles. An edge strike happens in the hand, so the
-    // orientation then is meaningless -- do not re-learn from it.
+    // orientation then is meaningless -- cancel any pending re-learn too.
     if (kind == TAP_DESK) relearnNeutralAt = lastTapMs + NEUTRAL_SETTLE_MS;
+    else                  relearnNeutralAt = 0;
     return;
   }
 

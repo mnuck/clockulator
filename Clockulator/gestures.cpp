@@ -172,10 +172,18 @@ void gesturesPoll() {
     lastTapMs = millis();
     pendingTap = kind;
     // A flat desk tap means the device is sitting where it belongs, so re-learn
-    // level once the impact settles. An edge strike happens in the hand, so the
-    // orientation then is meaningless -- cancel any pending re-learn too.
-    if (kind == TAP_DESK) relearnNeutralAt = lastTapMs + NEUTRAL_SETTLE_MS;
-    else                  relearnNeutralAt = 0;
+    // level once the impact settles, and clear any pre-tap tilt/EMA so the
+    // reset to real time is not immediately undone by decaying tilt samples.
+    // An edge strike happens in the hand, so the orientation then is
+    // meaningless -- cancel any pending re-learn too.
+    if (kind == TAP_DESK) {
+      relearnNeutralAt = lastTapMs + NEUTRAL_SETTLE_MS;
+      tiltActive = false;
+      curTilt = 0.0f;
+      reseedEma = true;
+    } else {
+      relearnNeutralAt = 0;
+    }
     return;
   }
 

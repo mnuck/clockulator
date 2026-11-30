@@ -71,6 +71,7 @@ static const float TILT_GEAR_HYST_DEG  = 3.0f;   // so a tilt held near the spli
 static const float REPEAT_MIN_HZ   = 2.0f;       // steps/sec on entering a gear
 static const float REPEAT_MAX_HZ   = 10.0f;      // steps/sec once fully ramped
 static const float REPEAT_ACCEL_S  = 2.5f;       // seconds of holding to reach full speed
+static const uint32_t GEAR_PASSTHROUGH_MS = 300; // undo the single minute step if climbing straight into hours
 
 static const int32_t STEP_MINUTE = 60;
 static const int32_t STEP_HOUR   = 3600;
@@ -88,6 +89,7 @@ static int activeGear = 0;        // 0 none, 1 minutes, 2 hours
 static int activeSign = 0;
 static uint32_t holdStartMs = 0;
 static float stepPhase = 0.0f;
+static bool passThroughMin = false;
 static uint32_t lastTouchMs = 0;
 
 void setup() {
@@ -120,6 +122,10 @@ void loop() {
   switch (takeTap()) {
     case TAP_DESK:
       dialOffset = 0;            // flat tap: back to real time
+      activeGear = 0;
+      activeSign = 0;
+      stepPhase = 0.0f;
+      passThroughMin = false;
       lastTouchMs = nowMs;
       Serial.println("tap: desk - back to real time");
       break;
@@ -150,27 +156,47 @@ void loop() {
       gear = (mag > split) ? 2 : 1;
     }
 
-    if (gear != activeGear || sign != activeSign) {
+    bool gearChanged = (gear != activeGear || sign != activeSign);
+    if (gearChanged) {
+      int prevGear = activeGear;
+      int prevSign = activeSign;
+      uint32_t prevHoldMs = nowMs - holdStartMs;
+
+      // Climbing straight through the shallow band into hours should move one
+      // hour, not 1h 01m: undo the single pass-through minute step.
+      if (prevGear == 1 && gear == 2 && sign == prevSign &&
+          passThroughMin && prevHoldMs <= GEAR_PASSTHROUGH_MS) {
+        dialOffset -= prevSign * STEP_MINUTE;
+      }
+
       activeGear = gear;
       activeSign = sign;
       holdStartMs = nowMs;
-      stepPhase = gear ? 1.0f : 0.0f;   // entering a gear steps once straight away
+
+      // Stepping down from hours to minutes is normally the user returning to
+      // level, so do not fire an immediate minute step on downshift.
+      bool downshift = (prevGear == 2 && gear == 1 && sign == prevSign);
+      stepPhase = (gear && !downshift) ? 1.0f : 0.0f;
+      passThroughMin = (prevGear == 0 && gear == 1);
+
       if (gear) Serial.printf("tilt: %s %s (%.0f deg)\n",
                               gear == 2 ? "HOURS" : "minutes",
                               sign > 0 ? "forward" : "back", tilt);
     }
 
     if (activeGear) {
-      float held = (nowMs - holdStartMs) / 1000.0f;
-      float ramp = held / REPEAT_ACCEL_S;
-      if (ramp > 1.0f) ramp = 1.0f;
-      float hz = REPEAT_MIN_HZ + (REPEAT_MAX_HZ - REPEAT_MIN_HZ) * ramp;
-
-      stepPhase += hz * dt;
+      if (!gearChanged) {
+        float held = (nowMs - holdStartMs) / 1000.0f;
+        float ramp = held / REPEAT_ACCEL_S;
+        if (ramp > 1.0f) ramp = 1.0f;
+        float hz = REPEAT_MIN_HZ + (REPEAT_MAX_HZ - REPEAT_MIN_HZ) * ramp;
+        stepPhase += hz * dt;
+      }
       int32_t unit = (activeGear == 2) ? STEP_HOUR : STEP_MINUTE;
       while (stepPhase >= 1.0f) {
         stepPhase -= 1.0f;
         dialOffset += activeSign * unit;
+        if (!gearChanged) passThroughMin = false;
       }
       lastTouchMs = nowMs;
     }

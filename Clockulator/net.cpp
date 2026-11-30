@@ -391,7 +391,7 @@ void netPoll(const char *posixTz) {
       break;
 
     case PHASE_CONNECTING:
-      if (WiFi.status() == WL_CONNECTED) {
+      if (WiFi.isConnected()) {
         Serial.printf("wifi: connected, ip %s\n", WiFi.localIP().toString().c_str());
         syncedFlag = false;
         startSntp(posixTz);

@@ -130,8 +130,10 @@ bool gesturesBegin() {
 
   // Widest range, for headroom on the 7-9g edge strikes. The configured range
   // is not reliably honoured, which is why nothing downstream trusts its scale.
+  // Pass selfTest=false explicitly: SensorLib defaults it to true, which sets
+  // CTRL2.aST while the accelerometer is disabled right before enabling it.
   QMI.configAccelerometer(SensorQMI8658::ACC_RANGE_16G, SensorQMI8658::ACC_ODR_1000Hz,
-                          SensorQMI8658::LPF_MODE_0, true);
+                          SensorQMI8658::LPF_MODE_0, true, false);
   QMI.enableAccelerometer();
 
   captureNeutral();
